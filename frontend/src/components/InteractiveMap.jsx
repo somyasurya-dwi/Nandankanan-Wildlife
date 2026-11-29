@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import ThreeZooMap from './ThreeZooMap';
 import InteractiveMap3D from './InteractiveMap3D';
+import Satellite3DMap from './Satellite3DMap';
 import { useLanguage } from '../context/LanguageContext';
 import { INITIAL_ANIMALS } from '../data/mockData';
 import {
@@ -64,16 +65,27 @@ export default function InteractiveMap({
   const [isolateMarkerId, setIsolateMarkerId] = useState(null);
   const [focusTrigger, setFocusTrigger] = useState(0);
 
-  // Quick Animal Jump Strip horizontal scroll state
+  // Quick Animal Jump Strip horizontal scroll state (inline + fullscreen)
   const animalScrollRef = useRef(null);
+  const fullscreenStripRef = useRef(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
+  const [fsCanScrollLeft, setFsCanScrollLeft] = useState(false);
+  const [fsCanScrollRight, setFsCanScrollRight] = useState(false);
 
   const checkAnimalScroll = useCallback(() => {
     if (animalScrollRef.current) {
       const { scrollLeft, scrollWidth, clientWidth } = animalScrollRef.current;
       setCanScrollLeft(scrollLeft > 10);
       setCanScrollRight(scrollLeft < scrollWidth - clientWidth - 10);
+    }
+  }, []);
+
+  const checkFullscreenScroll = useCallback(() => {
+    if (fullscreenStripRef.current) {
+      const { scrollLeft, scrollWidth, clientWidth } = fullscreenStripRef.current;
+      setFsCanScrollLeft(scrollLeft > 8);
+      setFsCanScrollRight(scrollLeft < scrollWidth - clientWidth - 8);
     }
   }, []);
 
@@ -85,11 +97,28 @@ export default function InteractiveMap({
     }
   };
 
+  const scrollFullscreenStrip = (direction) => {
+    if (fullscreenStripRef.current) {
+      const scrollAmount = direction === 'left' ? -280 : 280;
+      fullscreenStripRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
+      setTimeout(checkFullscreenScroll, 350);
+    }
+  };
+
   useEffect(() => {
     checkAnimalScroll();
-    window.addEventListener('resize', checkAnimalScroll);
-    return () => window.removeEventListener('resize', checkAnimalScroll);
-  }, [checkAnimalScroll, markers]);
+    checkFullscreenScroll();
+    const rafId = requestAnimationFrame(checkFullscreenScroll);
+    const handleResize = () => {
+      checkAnimalScroll();
+      checkFullscreenScroll();
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [checkAnimalScroll, checkFullscreenScroll, markers, isFullscreenMap]);
 
   // Exact center of Nandankanan's animal enclosures (for satellite mode)
   const NANDANKANAN_CENTER = [20.4020, 85.8190];
@@ -183,19 +212,18 @@ export default function InteractiveMap({
         setIsFullscreenMap(false);
       }
     };
-    if (isFullscreenMap) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    if (mapInstanceRef.current) {
-      const timer = setTimeout(() => {
-        mapInstanceRef.current.invalidateSize();
-      }, 150);
-      return () => clearTimeout(timer);
-    }
+    document.body.style.overflow = isFullscreenMap ? 'hidden' : '';
     window.addEventListener('keydown', handleKeyDown);
+
+    let resizeTimer = null;
+    if (mapInstanceRef.current) {
+      resizeTimer = setTimeout(() => {
+        if (mapInstanceRef.current) mapInstanceRef.current.invalidateSize();
+      }, 150);
+    }
+
     return () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
       window.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = '';
     };
@@ -334,10 +362,9 @@ export default function InteractiveMap({
     });
   }, [markers, selectedCategory, activeMarker, focusOnAnimal, isolateMarkerId]);
 
-  // Initialize Leaflet Map Instance (adapting to mapStyle and fullscreen container)
+  // Initialize Leaflet Map Instance (2D Illustrated mode only; 3D, 4K DeepZoom & Satellite use dedicated engines)
   useEffect(() => {
-    // If in 3D or deepzoom mode, clean up Leaflet map
-    if (mapStyle === '3d' || mapStyle === 'deepzoom') {
+    if (mapStyle !== 'illustrated') {
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -520,16 +547,38 @@ export default function InteractiveMap({
               </button>
 
               <button
+                onClick={() => setMapStyle('illustrated')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
+                  mapStyle === 'illustrated'
+                    ? 'bg-gold-400 text-forest-950 font-black shadow-lg shadow-gold-500/30 ring-2 ring-gold-300'
+                    : 'text-[#FAF9F5] hover:text-gold-300 hover:bg-forest-900/70 font-bold'
+                }`}
+                title="Official 2D Illustrated Sanctuary Guide Map"
+              >
+                <span>2D View</span>
+                <span className="text-sm">🗺️</span>
+              </button>
+
+              <button
                 onClick={() => setMapStyle('satellite')}
                 className={`px-3.5 py-2 rounded-xl text-xs font-black tracking-wider flex items-center gap-1.5 transition-all cursor-pointer ${
                   mapStyle === 'satellite'
                     ? 'bg-gold-400 text-forest-950 font-black shadow-lg shadow-gold-500/30 ring-2 ring-gold-300'
                     : 'text-[#FAF9F5] hover:text-gold-300 hover:bg-forest-900/70 font-bold'
                 }`}
-                title="Topographic Satellite World Imagery"
+                title="3D Geographic Satellite + DEM Terrain & OSM Zones"
               >
-                <span>Satellite View</span>
+                <span>Satellite 3D</span>
                 <span className="text-sm">🛰️</span>
+              </button>
+
+              <button
+                onClick={() => setIsFullscreenMap(true)}
+                className="p-2 rounded-xl text-[#FAF9F5] hover:text-gold-300 hover:bg-forest-900/70 transition-all cursor-pointer"
+                title="Open Fullscreen Interactive Map"
+                aria-label="Open Fullscreen Map"
+              >
+                <Maximize2 className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -624,8 +673,8 @@ export default function InteractiveMap({
           {/* Map View Box - Wide Size Full Width */}
           <div 
             id="zoo-map-viewport"
-            onClick={() => {
-              if (activeMarker || isolateMarkerId) {
+            onClick={(e) => {
+              if (e.detail === 1 && (activeMarker || isolateMarkerId)) {
                 setActiveMarker(null);
                 setIsolateMarkerId(null);
               }
@@ -659,6 +708,16 @@ export default function InteractiveMap({
                 isFullscreen={false}
                 isExpanded={isMapExpanded}
               />
+            ) : mapStyle === 'satellite' ? (
+              <Satellite3DMap
+                markers={markers}
+                activeMarker={activeMarker}
+                onSelectMarker={focusOnAnimal}
+                selectedCategory={selectedCategory}
+                isolateMarkerId={isolateMarkerId}
+                isFullscreen={false}
+                isExpanded={isMapExpanded}
+              />
             ) : (
               <>
                 <div
@@ -676,8 +735,8 @@ export default function InteractiveMap({
                   <span className="text-[10px] text-ivory-300 hidden sm:inline">| Click any animal to zoom into its habitat</span>
                 </div>
 
-                {/* 2D Zoom Controls */}
-                <div className="absolute bottom-4 right-4 z-20 flex items-center gap-1.5 bg-forest-950/90 backdrop-blur-md p-1.5 rounded-2xl border border-gold-500/30 shadow-2xl">
+                {/* 2D Zoom Controls (Centered Bottom - Clear of Chatbot) */}
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 bg-forest-950/95 backdrop-blur-md p-1.5 rounded-2xl border border-gold-500/30 shadow-2xl">
                   <button
                     onClick={handleZoomIn}
                     className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm"
@@ -958,6 +1017,17 @@ export default function InteractiveMap({
                 <span className="hidden xs:inline">4K </span><span>DEEP ZOOM</span>
               </button>
               <button
+                onClick={() => setMapStyle('illustrated')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-mono text-xs font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer ${
+                  mapStyle === 'illustrated'
+                    ? 'bg-gradient-to-r from-gold-500 to-gold-600 text-forest-950 shadow-md'
+                    : 'text-ivory-200 hover:text-gold-300 hover:bg-forest-900/60'
+                }`}
+              >
+                <MapIcon className="w-3.5 h-3.5" />
+                <span>2D MAP</span>
+              </button>
+              <button
                 onClick={() => setMapStyle('satellite')}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-mono text-xs font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer ${
                   mapStyle === 'satellite'
@@ -966,7 +1036,7 @@ export default function InteractiveMap({
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>SATELLITE</span>
+                <span>SATELLITE 3D</span>
               </button>
             </div>
 
@@ -1015,6 +1085,15 @@ export default function InteractiveMap({
                 onResetIsolate={() => setIsolateMarkerId(null)}
                 isFullscreen={true}
               />
+            ) : mapStyle === 'satellite' ? (
+              <Satellite3DMap
+                markers={markers}
+                activeMarker={activeMarker}
+                onSelectMarker={focusOnAnimal}
+                selectedCategory={selectedCategory}
+                isolateMarkerId={isolateMarkerId}
+                isFullscreen={true}
+              />
             ) : (
               <>
                 <div
@@ -1023,8 +1102,8 @@ export default function InteractiveMap({
                   style={{ background: '#0B2419' }}
                 />
 
-                {/* 2D Zoom Controls in Fullscreen */}
-                <div className="absolute bottom-6 right-6 z-20 flex items-center gap-2 bg-forest-950/90 backdrop-blur-md p-2 rounded-2xl border border-gold-500/30 shadow-2xl">
+                {/* 2D Zoom Controls in Fullscreen (centered above Quick Jump strip) */}
+                <div className="absolute bottom-[76px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-forest-950/95 backdrop-blur-xl p-1.5 rounded-2xl border border-gold-500/40 shadow-2xl">
                   <button
                     onClick={handleZoomIn}
                     className="p-2.5 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm"
@@ -1052,35 +1131,64 @@ export default function InteractiveMap({
 
             {/* Quick Animal Jump Strip at Bottom of Fullscreen (hidden in 4K deepzoom to not block OpenSeadragon's controls and minimap) */}
             {mapStyle !== 'deepzoom' && (
-              <div className="absolute bottom-6 left-6 right-28 z-20 pointer-events-none hidden md:block">
-                <div className="pointer-events-auto flex items-center gap-1.5 overflow-x-auto p-1.5 rounded-2xl bg-forest-950/90 backdrop-blur-md border border-gold-500/30 scrollbar-none max-w-fit shadow-2xl">
-                  <span className="text-[10px] font-mono text-gold-400/80 uppercase px-2 font-bold shrink-0">
+              <div className="absolute bottom-3.5 inset-x-4 z-20 pointer-events-none hidden md:flex justify-center">
+                <div className="pointer-events-auto relative flex items-center gap-1 max-w-[96vw] p-1 rounded-2xl bg-forest-950/95 backdrop-blur-md border border-gold-500/35 shadow-2xl">
+                  {fsCanScrollLeft && (
+                    <button
+                      type="button"
+                      onClick={() => scrollFullscreenStrip('left')}
+                      className="h-6 w-6 rounded-full bg-forest-900 hover:bg-gold-500 text-gold-300 hover:text-forest-950 border border-gold-500/40 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                      aria-label="Scroll quick jump left"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  <span className="text-[10px] font-mono text-gold-400/90 uppercase px-2 font-bold shrink-0">
                     Quick Jump:
                   </span>
-                  {markers.slice(0, 12).map((m) => {
-                    const isCur = activeMarker?.id === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => focusOnAnimal(m)}
-                        className={`px-2.5 py-1 rounded-xl text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
-                          isCur
-                            ? 'bg-gold-500 text-forest-950 font-bold shadow-sm'
-                            : 'bg-forest-900/70 hover:bg-forest-800 text-ivory-200 hover:text-gold-300'
-                        }`}
-                      >
-                        <span>{m.emoji || '🐾'}</span>
-                        <span>{m.animal_name || m.title}</span>
-                      </button>
-                    );
-                  })}
+
+                  <div
+                    ref={fullscreenStripRef}
+                    onScroll={checkFullscreenScroll}
+                    className="flex items-center gap-1 overflow-x-auto scrollbar-none scroll-smooth"
+                  >
+                    {markers.slice(0, 12).map((m) => {
+                      const isCur = activeMarker?.id === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          onClick={() => focusOnAnimal(m)}
+                          className={`px-2 py-1 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all flex items-center gap-1 shrink-0 cursor-pointer ${
+                            isCur
+                              ? 'bg-gold-500 text-forest-950 font-bold shadow-sm'
+                              : 'bg-forest-900/75 hover:bg-forest-800 text-ivory-200 hover:text-gold-300'
+                          }`}
+                        >
+                          <span>{m.emoji || '🐾'}</span>
+                          <span>{m.animal_name || m.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {fsCanScrollRight && (
+                    <button
+                      type="button"
+                      onClick={() => scrollFullscreenStrip('right')}
+                      className="h-6 w-6 rounded-full bg-forest-900 hover:bg-gold-500 text-gold-300 hover:text-forest-950 border border-gold-500/40 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                      aria-label="Scroll quick jump right"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
             {/* Active Animal Live Stream Floating Overlay (if activeMarker selected in fullscreen) */}
             {activeMarker && (
-              <div className="absolute top-20 right-6 z-30 w-80 max-w-[90vw] bg-forest-950/95 border border-gold-500/40 rounded-2xl p-3 shadow-2xl backdrop-blur-xl animate-fadeIn">
+              <div className="absolute top-24 right-4 z-30 w-80 max-w-[90vw] bg-forest-950/95 border border-gold-500/40 rounded-2xl p-3 shadow-2xl backdrop-blur-xl animate-fadeIn">
                 <div className="flex items-center justify-between mb-2 pb-1 border-b border-forest-800">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
