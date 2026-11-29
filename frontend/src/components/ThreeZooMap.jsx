@@ -1,300 +1,779 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls';
 import gsap from 'gsap';
-import { INITIAL_ANIMALS } from '../data/mockData';
 import {
-  Compass,
   Navigation,
   ZoomIn,
   ZoomOut,
-  Maximize2,
-  Minimize2,
   RotateCcw,
   RotateCw,
-  Orbit,
-  Globe,
-  Volume2,
-  VolumeX,
-  Crosshair,
-  Sparkles,
-  Layers,
-  Eye,
-  Tv,
-  Radio,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Tv,
+  Crosshair,
+  Orbit,
+  Landmark,
 } from 'lucide-react';
+import { INITIAL_ANIMALS } from '../data/mockData';
+import { DIORAMA_SIZE, lonLatToWorld } from '../data/nandankananGeoData';
+import * as zoo3D from '../utils/zoo3DGeometry';
+
+const SUN_DIRECTION = new THREE.Vector3(56, 72, 46).normalize();
 
 /**
- * Architectural 3D Floating Diorama Plinth Generator
- * Creates an elegant, solid beveled bedrock base with clean architectural proportions
- * that lifts and showcases the sanctuary diorama floating gracefully in space.
+ * Computes rectangular HUD safe-exclusion zones in canvas screen coordinates
+ * so animal pins and landmark badges never sit behind compass, target banner, or docks.
  */
-function createFloatingIslandBase(width, depth) {
-  const geom = new THREE.BufferGeometry();
-  const segments = 48;
-  const layers = [
-    { y: 0.1, sx: 1.01, sz: 1.01, noiseAmp: 0.1 },
-    { y: -1.2, sx: 1.00, sz: 1.00, noiseAmp: 0.18 },
-    { y: -2.6, sx: 0.98, sz: 0.98, noiseAmp: 0.25 },
-    { y: -3.8, sx: 0.94, sz: 0.94, noiseAmp: 0.18 },
-    { y: -4.5, sx: 0.88, sz: 0.88, noiseAmp: 0.1 }
-  ];
+function getHudAvoidRects(maxW, maxH, isFullscreen, hasActiveMarker, hasIsolate) {
+  const rects = [];
 
-  const vertices = [];
-  const uvs = [];
-  const indices = [];
+  // Top-right Compass Rose (plus Close button when in Fullscreen)
+  rects.push({
+    x1: maxW - (isFullscreen ? 215 : 135),
+    y1: 0,
+    x2: maxW,
+    y2: 112,
+    preferPush: 'left',
+  });
 
-  for (let l = 0; l < layers.length; l++) {
-    const layer = layers[l];
-    for (let s = 0; s < segments; s++) {
-      const angle = (s / segments) * Math.PI * 2;
-      const cosA = Math.cos(angle);
-      const sinA = Math.sin(angle);
-      const halfW = (width * 0.5) * layer.sx;
-      const halfD = (depth * 0.5) * layer.sz;
-      const noise = (Math.sin(s * 3.7 + l * 2.1) * 0.5 + Math.cos(s * 5.2 - l * 1.5) * 0.5) * layer.noiseAmp;
-      const x = cosA * halfW + (cosA > 0 ? 1 : -1) * noise * 0.4;
-      const z = sinA * halfD + (sinA > 0 ? 1 : -1) * noise * 0.4;
-      const y = layer.y + (Math.sin(s * 2.3) * 0.15) * (l > 0 ? 1 : 0);
-      vertices.push(x, y, z);
-      uvs.push(s / segments, l / (layers.length - 1));
+  if (isFullscreen) {
+    // Fullscreen top-left mode bar
+    rects.push({
+      x1: 0,
+      y1: 0,
+      x2: Math.min(585, maxW * 0.65),
+      y2: 72,
+      preferPush: 'down',
+    });
+  }
+
+  if (hasActiveMarker) {
+    const topStart = isFullscreen ? 68 : 0;
+    const bannerBottom = isFullscreen
+      ? (hasIsolate ? 204 : 172)
+      : (hasIsolate ? 148 : 114);
+    rects.push({
+      x1: 0,
+      y1: topStart,
+      x2: Math.min(600, maxW * 0.68),
+      y2: bannerBottom,
+      preferPush: 'down',
+    });
+
+    if (isFullscreen) {
+      // Fullscreen active animal live stream floating card (top-24 right-4, w-80)
+      rects.push({
+        x1: maxW - 352,
+        y1: 88,
+        x2: maxW,
+        y2: 375,
+        preferPush: 'left',
+      });
     }
   }
 
-  // Apex tip at bottom center
-  const apexIndex = layers.length * segments;
-  vertices.push(0, -5.0, 0);
-  uvs.push(0.5, 1.0);
-
-  // Side quads between elliptical layers
-  for (let l = 0; l < layers.length - 1; l++) {
-    const ringStart = l * segments;
-    const nextRingStart = (l + 1) * segments;
-    for (let s = 0; s < segments; s++) {
-      const nextS = (s + 1) % segments;
-      const a = ringStart + s;
-      const b = nextRingStart + s;
-      const c = nextRingStart + nextS;
-      const d = ringStart + nextS;
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+  if (isFullscreen) {
+    // Fullscreen bottom dock + Quick Jump strip
+    rects.push({
+      x1: 0,
+      y1: maxH - 134,
+      x2: maxW,
+      y2: maxH,
+      preferPush: 'up',
+    });
+  } else {
+    // Inline center-bottom navigation dock
+    rects.push({
+      x1: maxW * 0.5 - 245,
+      y1: maxH - 76,
+      x2: maxW * 0.5 + 245,
+      y2: maxH,
+      preferPush: 'up',
+    });
+    if (maxW >= 1280) {
+      rects.push({
+        x1: 0,
+        y1: maxH - 58,
+        x2: 435,
+        y2: maxH,
+        preferPush: 'up',
+      });
     }
   }
 
-  // Bottom cone triangles connecting to apex
-  const lastRingStart = (layers.length - 1) * segments;
-  for (let s = 0; s < segments; s++) {
-    const nextS = (s + 1) % segments;
-    indices.push(lastRingStart + s, apexIndex, lastRingStart + nextS);
-  }
-
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setIndex(indices);
-  geom.computeVertexNormals();
-  return geom;
+  return rects;
 }
 
 /**
- * ThreeZooMap - Google Earth-Class 3D Floating Diorama for Nandankanan Sanctuary
- * Features:
- * - Luxury Architectural 3D Diorama model floating in space
- * - Solid beveled rock cliff walls & glowing emerald contour trim
- * - Full 360° circular orbit rotation (mouse, touch & brisk auto-orbit)
- * - Optimal isometric ~42° elevated perspective showcasing both the rich 3D surface and floating diorama sides
- * - 3D Terrain elevation relief (Sal woodland ridges, Lake Kanjia basin, 3D trees)
- * - Clean visual presentation (zero particle clutter)
- * - Synchronized species identification HUD and compass
+ * Iterative screen-space label separation + HUD exclusion push
+ * Guarantees animal badges never overlap each other or hide behind HUD controls.
+ */
+function resolvePinOverlaps(items, maxW, maxH, avoidRects = []) {
+  const MIN_DX = 128;
+  const MIN_DY = 58;
+  const PAD_X = 72;
+  const PAD_TOP = 64;
+  const PAD_BOT = 74;
+  const PIN_HALF_W = 64;
+  const PIN_H = 56;
+
+  const list = items.map((p) => ({
+    ...p,
+    drawX: p.screenX,
+    drawY: p.screenY,
+  }));
+
+  for (let pass = 0; pass < 8; pass++) {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!a.isVisible) continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (!b.isVisible) continue;
+        const dx = b.drawX - a.drawX;
+        const dy = b.drawY - a.drawY;
+        const overlapX = MIN_DX - Math.abs(dx);
+        const overlapY = MIN_DY - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          if (overlapY <= overlapX) {
+            const sign = dy >= 0 ? 1 : -1;
+            const push = overlapY * 0.54;
+            a.drawY -= sign * push;
+            b.drawY += sign * push;
+          } else {
+            const sign = dx >= 0 ? 1 : -1;
+            const push = overlapX * 0.54;
+            a.drawX -= sign * push;
+            b.drawX += sign * push;
+          }
+        }
+      }
+
+      // Push pin box [drawX - PIN_HALF_W, drawX + PIN_HALF_W] x [drawY - PIN_H, drawY] clear of HUD rects
+      for (let r = 0; r < avoidRects.length; r++) {
+        const rect = avoidRects[r];
+        const px1 = a.drawX - PIN_HALF_W;
+        const px2 = a.drawX + PIN_HALF_W;
+        const py1 = a.drawY - PIN_H;
+        const py2 = a.drawY;
+        if (px2 > rect.x1 && px1 < rect.x2 && py2 > rect.y1 && py1 < rect.y2) {
+          if (rect.preferPush === 'down') {
+            a.drawY = rect.y2 + PIN_H + 8;
+          } else if (rect.preferPush === 'up') {
+            a.drawY = rect.y1 - 8;
+          } else if (rect.preferPush === 'left') {
+            const pushLeft = px2 - rect.x1 + 10;
+            const pushDown = rect.y2 - py1 + 8;
+            if (pushLeft < pushDown && rect.x1 - PIN_HALF_W - 10 > PAD_X) {
+              a.drawX = rect.x1 - PIN_HALF_W - 10;
+            } else {
+              a.drawY = rect.y2 + PIN_H + 8;
+            }
+          }
+        }
+      }
+
+      a.drawX = Math.max(PAD_X, Math.min(maxW - PAD_X, a.drawX));
+      a.drawY = Math.max(PAD_TOP, Math.min(maxH - PAD_BOT, a.drawY));
+    }
+  }
+  return list;
+}
+
+function filterNonCollidingLandmarks(landmarks, resolvedPins, maxW, maxH, avoidRects = []) {
+  const accepted = [];
+  for (const lm of landmarks) {
+    if (!lm.isVisible) continue;
+    if (lm.screenX < 70 || lm.screenX > maxW - 70 || lm.screenY < 50 || lm.screenY > maxH - 72) continue;
+
+    const hitsHud = avoidRects.some(
+      (rect) =>
+        lm.screenX + 56 > rect.x1 &&
+        lm.screenX - 56 < rect.x2 &&
+        lm.screenY + 16 > rect.y1 &&
+        lm.screenY - 16 < rect.y2
+    );
+    if (hitsHud) continue;
+
+    const hitsPin = resolvedPins.some((p) => {
+      if (!p.isVisible) return false;
+      const pinCenterY = p.drawY - 26;
+      return Math.abs(lm.screenX - p.drawX) < 118 && Math.abs(lm.screenY - pinCenterY) < 48;
+    });
+    if (hitsPin) continue;
+
+    const hitsLandmark = accepted.some(
+      (prev) => Math.abs(lm.screenX - prev.screenX) < 105 && Math.abs(lm.screenY - prev.screenY) < 28
+    );
+    if (hitsLandmark) continue;
+
+    accepted.push(lm);
+  }
+  return accepted;
+}
+
+/**
+ * Clamps OrbitControls target inside sanctuary bounds and shifts camera by the exact delta
+ * so hitting pan boundaries never tilts or jumps the camera angle.
+ */
+function clampTargetWithCamera(controls, camera) {
+  if (!controls || !camera) return;
+  const prevX = controls.target.x;
+  const prevY = controls.target.y;
+  const prevZ = controls.target.z;
+
+  const clampedX = THREE.MathUtils.clamp(prevX, -52, 52);
+  const clampedY = THREE.MathUtils.clamp(prevY, -4, 12);
+  const clampedZ = THREE.MathUtils.clamp(prevZ, -32, 32);
+
+  const dx = clampedX - prevX;
+  const dy = clampedY - prevY;
+  const dz = clampedZ - prevZ;
+
+  if (dx !== 0 || dy !== 0 || dz !== 0) {
+    controls.target.set(clampedX, clampedY, clampedZ);
+    camera.position.x += dx;
+    camera.position.y += dy;
+    camera.position.z += dz;
+    camera.lookAt(controls.target);
+  }
+}
+
+/**
+ * Golden-hour atmospheric sky dome with horizon mist, solar Mie glow, and drifting cirrus wisps.
+ */
+function createGoldenHourSkyDome(sunDir) {
+  const geo = new THREE.SphereGeometry(320, 40, 24);
+  const uniforms = {
+    uSunDir: { value: sunDir.clone().normalize() },
+    uTime: { value: 0 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform float uTime;
+      varying vec3 vWorldDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(234.34, 435.345));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float noise2D(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      void main() {
+        vec3 dir = normalize(vWorldDir);
+        float h = dir.y;
+
+        vec3 groundDeep = vec3(0.06, 0.14, 0.10);
+        vec3 groundMist = vec3(0.24, 0.36, 0.30);
+        vec3 horizonMist = vec3(0.67, 0.76, 0.69);
+        vec3 horizonWarm = vec3(0.93, 0.77, 0.55);
+        vec3 midSky = vec3(0.32, 0.56, 0.76);
+        vec3 zenithSky = vec3(0.11, 0.27, 0.46);
+
+        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        vec3 horizonCol = mix(horizonMist, horizonWarm, pow(sunDot, 1.8) * 0.78);
+
+        vec3 col;
+        if (h < 0.0) {
+          float gT = smoothstep(-0.45, 0.0, h);
+          col = mix(groundDeep, groundMist, gT);
+          col = mix(col, horizonCol * 0.65, smoothstep(-0.08, 0.0, h));
+        } else if (h < 0.16) {
+          col = mix(horizonCol, midSky, smoothstep(0.0, 0.16, h));
+        } else {
+          col = mix(midSky, zenithSky, smoothstep(0.16, 0.85, h));
+        }
+
+        // Solar atmospheric scatter & soft sun disc
+        col += vec3(1.0, 0.82, 0.54) * pow(sunDot, 8.0) * 0.24;
+        col += vec3(1.0, 0.94, 0.80) * pow(sunDot, 140.0) * 0.55;
+
+        // Subtle high-altitude cirrus streaks
+        if (h > 0.05) {
+          vec2 skyUv = dir.xz / (h + 0.22) * 1.4 + vec2(uTime * 0.004, uTime * 0.002);
+          float c1 = noise2D(skyUv * 1.8);
+          float c2 = noise2D(skyUv * 3.7 + 4.1);
+          float clouds = smoothstep(0.56, 0.84, c1 * 0.65 + c2 * 0.35);
+          float cloudMask = smoothstep(0.05, 0.28, h) * (1.0 - smoothstep(0.65, 0.98, h));
+          vec3 cloudCol = mix(vec3(0.92, 0.95, 0.98), vec3(1.0, 0.91, 0.77), pow(sunDot, 2.0));
+          col = mix(col, cloudCol, clouds * cloudMask * 0.24);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  return { mesh, geo, mat, uniforms };
+}
+
+/**
+ * Generates a lightweight PMREM environment map matching the golden-hour sky & forest bounce
+ * so water, glasshouse domes, steel towers, and rocks catch realistic ambient reflections.
+ */
+function createSanctuaryEnvMap(renderer, sunDir) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(12, 24, 16);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: { uSunDir: { value: sunDir.clone().normalize() } },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      varying vec3 vDir;
+      void main() {
+        vec3 d = normalize(vDir);
+        vec3 sky = mix(vec3(0.86, 0.75, 0.58), vec3(0.35, 0.60, 0.84), smoothstep(0.0, 0.6, max(d.y, 0.0)));
+        vec3 ground = vec3(0.10, 0.22, 0.13);
+        vec3 col = d.y >= 0.0 ? sky : mix(vec3(0.65, 0.62, 0.50), ground, smoothstep(0.0, -0.4, d.y));
+        float sun = pow(max(dot(d, uSunDir), 0.0), 16.0);
+        col += vec3(1.0, 0.92, 0.75) * sun * 1.4;
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const envSphere = new THREE.Mesh(skyGeo, skyMat);
+  envScene.add(envSphere);
+
+  const envRT = pmrem.fromScene(envScene, 0.04);
+  skyGeo.dispose();
+  skyMat.dispose();
+  pmrem.dispose();
+  envScene.clear();
+
+  return envRT;
+}
+
+/**
+ * Upgrades Kanjia Lake to a physical water surface with animated world-space capillary ripples,
+ * view-dependent Fresnel sky reflection, and golden solar glints while preserving real shadows.
+ */
+function createEnhancedLakeMaterial(lake, sunDir) {
+  const uniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: sunDir.clone().normalize() },
+  };
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    map: lake.waterTex || null,
+    normalMap: lake.waterNormalTex || null,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    color: new THREE.Color('#0f7b96'),
+    roughness: 0.13,
+    metalness: 0.12,
+    clearcoat: 0.68,
+    clearcoatRoughness: 0.14,
+    reflectivity: 0.85,
+    envMapIntensity: 1.25,
+    transparent: true,
+    opacity: 0.84,
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vWaterWorldPos;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uTime;
+         uniform vec3 uSunDir;
+         varying vec3 vWaterWorldPos;`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+         vec2 wp = vWaterWorldPos.xz;
+         float wA = sin(wp.x * 2.2 + uTime * 1.15 + cos(wp.y * 1.6 - uTime * 0.75));
+         float wB = cos(wp.y * 2.7 - uTime * 0.95 + sin(wp.x * 1.5 + uTime * 0.65));
+         float wC = sin((wp.x - wp.y) * 4.1 + uTime * 1.45);
+         vec3 rippleWorld = normalize(vec3(wA * 0.07 + wC * 0.035, 1.0, wB * 0.07 - wC * 0.035));
+         vec3 rippleView = normalize((viewMatrix * vec4(rippleWorld, 0.0)).xyz);
+         normal = normalize(mix(normal, rippleView, 0.58));`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+         vec3 worldRippleN = normalize(vec3(
+           sin(vWaterWorldPos.x * 2.2 + uTime * 1.15) * 0.06,
+           1.0,
+           cos(vWaterWorldPos.z * 2.7 - uTime * 0.95) * 0.06
+         ));
+         float fresnel = pow(1.0 - clamp(dot(viewDirW, worldRippleN), 0.0, 1.0), 3.4);
+         vec3 skyReflect = vec3(0.48, 0.76, 0.92);
+         outgoingLight = mix(outgoingLight, skyReflect, fresnel * 0.42);
+         vec3 halfVec = normalize(uSunDir + viewDirW);
+         float sunSparkle = pow(max(dot(worldRippleN, halfVec), 0.0), 96.0);
+         outgoingLight += vec3(1.0, 0.92, 0.72) * sunSparkle * 0.65;
+         #include <opaque_fragment>`
+      );
+  };
+
+  return { mat, uniforms };
+}
+
+/**
+ * Injects gentle procedural wind sway into instanced or static foliage canopy materials.
+ */
+function applyFoliageWindShader(forest, windUniform) {
+  const candidates = forest.foliageMats?.length
+    ? forest.foliageMats
+    : (forest.mats || []).filter((m) => m?.userData?.isFoliage);
+
+  candidates.forEach((mat) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uWindTime;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           #ifdef USE_INSTANCING
+             vec4 instOrigin = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+             float wPhase = instOrigin.x * 0.34 + instOrigin.z * 0.28;
+           #else
+             float wPhase = position.x * 0.34 + position.z * 0.28;
+           #endif
+           float swayMask = clamp(position.y * 0.65, 0.0, 1.0);
+           transformed.x += sin(uWindTime * 1.3 + wPhase) * 0.048 * swayMask;
+           transformed.z += cos(uWindTime * 1.05 + wPhase * 1.25) * 0.036 * swayMask;`
+        );
+    };
+    mat.needsUpdate = true;
+  });
+}
+
+/**
+ * Soft radial-falloff target halo beam + dual concentric ground rings that highlight an enclosure
+ * without washing out the sculpted 3D animals or terrain below.
+ */
+function createTargetBeaconGroup() {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  const uniforms = { uPulse: { value: 1.0 } };
+  const pillarGeo = new THREE.CylinderGeometry(0.18, 0.88, 9.2, 24, 1, true);
+  const pillarMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      void main() {
+        vUv = uv;
+        vViewNormal = normalize(normalMatrix * normal);
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = mvPos.xyz;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uPulse;
+      varying vec2 vUv;
+      varying vec3 vViewNormal;
+      varying vec3 vViewPos;
+      void main() {
+        float radial = pow(abs(dot(normalize(vViewNormal), normalize(-vViewPos))), 1.55);
+        float vert = smoothstep(0.0, 0.14, vUv.y) * pow(1.0 - vUv.y, 2.1);
+        vec3 col = mix(vec3(0.98, 0.78, 0.32), vec3(0.20, 0.84, 0.58), vUv.y);
+        gl_FragColor = vec4(col, radial * vert * uPulse * 0.34);
+      }
+    `,
+  });
+  const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+  pillar.position.y = 4.6;
+  group.add(pillar);
+
+  const pulseRingGeo = new THREE.RingGeometry(1.05, 1.38, 32);
+  pulseRingGeo.rotateX(-Math.PI / 2);
+  const pulseRingMat = new THREE.MeshBasicMaterial({
+    color: '#34d399',
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const pulseRing = new THREE.Mesh(pulseRingGeo, pulseRingMat);
+  pulseRing.position.y = 0.2;
+  group.add(pulseRing);
+
+  const outerRingGeo = new THREE.RingGeometry(1.55, 1.72, 32);
+  outerRingGeo.rotateX(-Math.PI / 2);
+  const outerRingMat = new THREE.MeshBasicMaterial({
+    color: '#fbbf24',
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const outerRing = new THREE.Mesh(outerRingGeo, outerRingMat);
+  outerRing.position.y = 0.18;
+  group.add(outerRing);
+
+  return {
+    group,
+    uniforms,
+    pulseRing,
+    outerRing,
+    geos: [pillarGeo, pulseRingGeo, outerRingGeo],
+    mats: [pillarMat, pulseRingMat, outerRingMat],
+  };
+}
+
+/**
+ * ThreeZooMap - Real-World GIS-Grounded 3D Architectural Diorama of Nandankanan Zoological Park
  */
 export default function ThreeZooMap({
   markers = [],
-  activeMarker = null,
-  onSelectMarker = () => {},
+  activeMarker,
+  onSelectMarker,
   selectedCategory = 'all',
-  onOpenLiveCam = null,
+  onOpenLiveCam,
   isolateMarkerId = null,
   focusTrigger = 0,
-  onResetIsolate = null,
+  onResetIsolate,
   isFullscreen = false,
-  isExpanded = false
+  isExpanded = false,
 }) {
+  const mountWrapRef = useRef(null);
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
   const cameraRef = useRef(null);
   const rendererRef = useRef(null);
   const controlsRef = useRef(null);
-  const animFrameRef = useRef(null);
   const islandGroupRef = useRef(null);
-  const shadowMeshRef = useRef(null);
   const beaconGroupRef = useRef(null);
-  const treeGroupRef = useRef(null);
-  const terrainMeshRef = useRef(null);
-  const waterMeshRef = useRef(null);
+  const animFrameRef = useRef(null);
+  const pointerDownRef = useRef({ x: 0, y: 0 });
+  const forceProjectionRef = useRef(false);
+  const onResetIsolateRef = useRef(onResetIsolate);
+  onResetIsolateRef.current = onResetIsolate;
 
-  // Screen-projected 2D pin positions for HTML badges
+  // Build world geo context once (stable reference for terrain elevation & marker projection)
+  const geoCtx = useMemo(() => zoo3D.buildWorldGeoContext(), []);
+
   const [pinPositions, setPinPositions] = useState([]);
-  const [cameraHeading, setCameraHeading] = useState(0); // Heading in degrees (0 = North)
-  const [cameraPitch, setCameraPitch] = useState(55); // Pitch angle in degrees
+  const [landmarkPositions, setLandmarkPositions] = useState([]);
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const showLandmarksRef = useRef(true);
+  useEffect(() => {
+    showLandmarksRef.current = showLandmarks;
+    forceProjectionRef.current = true;
+  }, [showLandmarks]);
+
+  const [cameraHeading, setCameraHeading] = useState(0);
   const [is3DMode, setIs3DMode] = useState(true);
   const [isAutoRotate, setIsAutoRotate] = useState(false);
   const isAutoRotateRef = useRef(false);
+  const [gestureHint, setGestureHint] = useState(null);
+  const gestureHintTimerRef = useRef(null);
+
+  const flashGestureHint = useCallback((msg) => {
+    setGestureHint(msg);
+    if (gestureHintTimerRef.current) clearTimeout(gestureHintTimerRef.current);
+    gestureHintTimerRef.current = setTimeout(() => {
+      setGestureHint(null);
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (gestureHintTimerRef.current) clearTimeout(gestureHintTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     isAutoRotateRef.current = isAutoRotate;
     if (controlsRef.current) {
       controlsRef.current.autoRotate = isAutoRotate;
-      controlsRef.current.autoRotateSpeed = 2.0;
+      controlsRef.current.autoRotateSpeed = 1.4;
     }
   }, [isAutoRotate]);
 
   const isolateMarkerIdRef = useRef(isolateMarkerId);
+  const activeMarkerRef = useRef(activeMarker);
+  const isFullscreenRef = useRef(isFullscreen);
+  const selectedCategoryRef = useRef(selectedCategory);
+
   useEffect(() => {
     isolateMarkerIdRef.current = isolateMarkerId;
-  }, [isolateMarkerId]);
-
-  const selectedCategoryRef = useRef(selectedCategory);
-  useEffect(() => {
+    activeMarkerRef.current = activeMarker;
+    isFullscreenRef.current = isFullscreen;
     selectedCategoryRef.current = selectedCategory;
-  }, [selectedCategory]);
+    forceProjectionRef.current = true;
+  }, [isolateMarkerId, activeMarker, isFullscreen, selectedCategory]);
 
-  // Map coordinate conversion constants (Plane is 100 x 51.37 in 3D units)
-  const MAP_W = 100;
-  const MAP_D = 51.37;
-
-  // Calculates 3D terrain elevation for any (x, z)
-  const getTerrainElevation = useCallback((x, z) => {
-    // Lake Kanjia basin (Depressed freshwater lake bed on North-East)
-    if (x > 10 && z < -4) {
-      const lakeDist = Math.hypot(x - 28, z - (-14));
-      if (lakeDist < 18) {
-        return -0.85;
-      }
-    }
-    // Sloth Bear & Lion Safari rocky escarpment (Elevated ridge on West)
-    if (x < -14 && z > -12 && z < 18) {
-      return 2.4 + Math.sin(x * 0.2) * 0.8;
-    }
-    // Tiger Safari woodland ridge (Central-West)
-    if (x > -22 && x < 5 && z > 5 && z < 22) {
-      return 1.4 + Math.cos(z * 0.15) * 0.6;
-    }
-    // General gentle rolling sanctuary topography
-    return Math.sin(x * 0.08) * 0.5 + Math.cos(z * 0.08) * 0.4;
-  }, []);
-
-  // Convert Leaflet map_x (0-1024) and map_y (0-526) to 3D world (X, Y, Z)
-  const get3DCoords = useCallback((marker) => {
-    if (!marker) return { x: 0, y: 0, z: 0 };
-    const normX = (marker.map_x !== undefined ? marker.map_x : 512) / 1024;
-    const normY = (marker.map_y !== undefined ? marker.map_y : 263) / 526;
-    const x = (normX - 0.5) * MAP_W;
-    const z = (0.5 - normY) * MAP_D;
-    const y = getTerrainElevation(x, z);
-    return { x, y, z };
-  }, [getTerrainElevation]);
+  // Convert real GPS (longitude, latitude) -> Three.js 3D world [x, y, z]
+  const get3DCoords = useCallback(
+    (marker) => {
+      if (!marker) return { x: 0, y: 0, z: 0 };
+      const lon = marker.longitude !== undefined ? Number(marker.longitude) : 85.8165;
+      const lat = marker.latitude !== undefined ? Number(marker.latitude) : 20.3984;
+      const { x, z } = lonLatToWorld(lon, lat);
+      const y = geoCtx.getElevation(x, z);
+      return { x, y, z };
+    },
+    [geoCtx]
+  );
 
   // Cinematic 3D "Fly-To" camera swoop to selected animal enclosure
-  const flyToAnimal = useCallback((marker, tightZoom = false) => {
-    if (!marker || !controlsRef.current || !cameraRef.current) return;
-    const { x, y, z } = get3DCoords(marker);
-    const controls = controlsRef.current;
-    const camera = cameraRef.current;
+  const flyToAnimal = useCallback(
+    (marker, tightZoom = false) => {
+      if (!marker || !controlsRef.current || !cameraRef.current) return;
+      const { x, y, z } = get3DCoords(marker);
+      const controls = controlsRef.current;
+      const camera = cameraRef.current;
 
-    const isTight = tightZoom || Boolean(isolateMarkerId) || Boolean(marker._isolate);
-    const dist = isTight ? 18 : 28;
+      const isTight = tightZoom || Boolean(isolateMarkerIdRef.current) || Boolean(marker._isolate);
+      const dist = isTight ? 17 : 25;
 
-    let currentHeadingRad = 0;
-    const dx = camera.position.x - controls.target.x;
-    const dz = camera.position.z - controls.target.z;
-    if (Math.hypot(dx, dz) > 0.1) {
-      currentHeadingRad = Math.atan2(dx, dz);
-    }
-
-    const targetCamX = x + Math.sin(currentHeadingRad) * (dist * 0.72);
-    const targetCamY = y + (isTight ? 12 : 18);
-    const targetCamZ = z + Math.cos(currentHeadingRad) * (dist * 0.72);
-
-    controls.minDistance = 4;
-    controls.enabled = false;
-
-    gsap.killTweensOf(camera.position);
-    gsap.killTweensOf(controls.target);
-
-    const animState = {
-      camX: camera.position.x,
-      camY: camera.position.y,
-      camZ: camera.position.z,
-      tarX: controls.target.x,
-      tarY: controls.target.y,
-      tarZ: controls.target.z
-    };
-
-    gsap.to(animState, {
-      camX: targetCamX,
-      camY: targetCamY,
-      camZ: targetCamZ,
-      tarX: x,
-      tarY: y + 0.5,
-      tarZ: z,
-      duration: 0.8,
-      ease: 'power2.inOut',
-      onUpdate: () => {
-        camera.position.set(animState.camX, animState.camY, animState.camZ);
-        controls.target.set(animState.tarX, animState.tarY, animState.tarZ);
-        camera.lookAt(controls.target);
-      },
-      onComplete: () => {
-        camera.position.set(targetCamX, targetCamY, targetCamZ);
-        controls.target.set(x, y + 0.5, z);
-        controls.enabled = true;
-        controls.update();
+      let currentHeadingRad = 0;
+      const dx = camera.position.x - controls.target.x;
+      const dz = camera.position.z - controls.target.z;
+      if (Math.hypot(dx, dz) > 0.1) {
+        currentHeadingRad = Math.atan2(dx, dz);
       }
-    });
-  }, [get3DCoords, isolateMarkerId]);
 
-  // Camera steady handler (auto-rotation disabled for flexible touch navigation)
-  const startOrbitRotation = useCallback(() => {
-    setIsAutoRotate(false);
-    isAutoRotateRef.current = false;
-    if (controlsRef.current) {
-      controlsRef.current.autoRotate = false;
-    }
-  }, []);
+      const targetCamX = x + Math.sin(currentHeadingRad) * (dist * 0.72);
+      const targetCamY = Math.max(y + (isTight ? 10.5 : 16.5), 6.0);
+      const targetCamZ = z + Math.cos(currentHeadingRad) * (dist * 0.72);
 
-  // Toggle 360° circular auto-orbit on/off
+      controls.minDistance = 8;
+      controls.enabled = false;
+
+      gsap.killTweensOf(camera.position);
+      gsap.killTweensOf(controls.target);
+
+      const animState = {
+        camX: camera.position.x,
+        camY: camera.position.y,
+        camZ: camera.position.z,
+        tarX: controls.target.x,
+        tarY: controls.target.y,
+        tarZ: controls.target.z,
+      };
+
+      gsap.to(animState, {
+        camX: targetCamX,
+        camY: targetCamY,
+        camZ: targetCamZ,
+        tarX: x,
+        tarY: y + 0.6,
+        tarZ: z,
+        duration: 0.85,
+        ease: 'power2.inOut',
+        onUpdate: () => {
+          camera.position.set(animState.camX, animState.camY, animState.camZ);
+          controls.target.set(animState.tarX, animState.tarY, animState.tarZ);
+          camera.lookAt(controls.target);
+          forceProjectionRef.current = true;
+        },
+        onComplete: () => {
+          camera.position.set(targetCamX, targetCamY, targetCamZ);
+          controls.target.set(x, y + 0.6, z);
+          controls.enabled = true;
+          controls.update();
+          forceProjectionRef.current = true;
+        },
+      });
+    },
+    [get3DCoords]
+  );
+
   const toggleAutoRotate = useCallback(() => {
     setIsAutoRotate((prev) => {
       const next = !prev;
       isAutoRotateRef.current = next;
       if (controlsRef.current) {
         controlsRef.current.autoRotate = next;
-        controlsRef.current.autoRotateSpeed = 2.0;
+        controlsRef.current.autoRotateSpeed = 1.4;
       }
       return next;
     });
   }, []);
 
-  // Reset camera to golden presentation pose (Upright, front-facing, perfectly filling rectangle box)
+  // Reset camera to full-sanctuary overview framing (zero corner clipping!)
   const resetToFrontView = useCallback((smooth = true) => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
     const camera = cameraRef.current;
 
     const targetCamX = 0;
-    const targetCamY = 36;
-    const targetCamZ = 42;
+    const targetCamY = 58;
+    const targetCamZ = 78;
     const targetTarX = 0;
-    const targetTarY = -1.0;
+    const targetTarY = -1.2;
     const targetTarZ = 0;
+
+    setIsAutoRotate(false);
+    isAutoRotateRef.current = false;
+    controls.autoRotate = false;
 
     if (!smooth) {
       camera.position.set(targetCamX, targetCamY, targetCamZ);
       controls.target.set(targetTarX, targetTarY, targetTarZ);
-      controls.minDistance = 18;
-      controls.maxDistance = 75;
+      controls.minDistance = 12;
+      controls.maxDistance = 135;
       controls.update();
+      forceProjectionRef.current = true;
       return;
     }
 
@@ -308,7 +787,7 @@ export default function ThreeZooMap({
       camZ: camera.position.z,
       tarX: controls.target.x,
       tarY: controls.target.y,
-      tarZ: controls.target.z
+      tarZ: controls.target.z,
     };
 
     gsap.to(animState, {
@@ -318,31 +797,34 @@ export default function ThreeZooMap({
       tarX: targetTarX,
       tarY: targetTarY,
       tarZ: targetTarZ,
-      duration: 0.8,
+      duration: 0.85,
       ease: 'power2.out',
       onUpdate: () => {
         camera.position.set(animState.camX, animState.camY, animState.camZ);
         controls.target.set(animState.tarX, animState.tarY, animState.tarZ);
         camera.lookAt(controls.target);
+        forceProjectionRef.current = true;
       },
       onComplete: () => {
         camera.position.set(targetCamX, targetCamY, targetCamZ);
         controls.target.set(targetTarX, targetTarY, targetTarZ);
-        controls.minDistance = 18;
-        controls.maxDistance = 75;
+        controls.minDistance = 12;
+        controls.maxDistance = 135;
         controls.enabled = true;
         controls.update();
-      }
+        forceProjectionRef.current = true;
+      },
     });
   }, []);
 
-  // Center / Zoom Out to view the entire floating sanctuary diorama
   const handleOverview = useCallback(() => {
-    if (onResetIsolate) onResetIsolate();
+    if (onResetIsolateRef.current) onResetIsolateRef.current();
     resetToFrontView(true);
-  }, [onResetIsolate, resetToFrontView]);
+  }, [resetToFrontView]);
 
-  // Toggle between 3D oblique perspective and 2D overhead top-down view
+  const handleOverviewRef = useRef(handleOverview);
+  handleOverviewRef.current = handleOverview;
+
   const toggle2D3D = useCallback(() => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
@@ -352,34 +834,37 @@ export default function ThreeZooMap({
     const tz = controls.target.z;
 
     const currentDist = camera.position.distanceTo(controls.target);
-    const clampedDist = Math.max(30, Math.min(currentDist, 72));
+    const clampedDist = Math.max(45, Math.min(currentDist, 105));
 
     if (is3DMode) {
-      // Transition to top-down 2D
       gsap.to(camera.position, {
         x: tx,
         y: ty + clampedDist,
         z: tz + 0.1,
         duration: 0.7,
         ease: 'power2.inOut',
-        onUpdate: () => controls.update()
+        onUpdate: () => {
+          controls.update();
+          forceProjectionRef.current = true;
+        },
       });
       setIs3DMode(false);
     } else {
-      // Transition back to dramatic 3D Google Earth angle
       gsap.to(camera.position, {
         x: tx,
-        y: ty + clampedDist * 0.65,
-        z: tz + clampedDist * 0.75,
+        y: ty + clampedDist * 0.62,
+        z: tz + clampedDist * 0.82,
         duration: 0.7,
         ease: 'power2.inOut',
-        onUpdate: () => controls.update()
+        onUpdate: () => {
+          controls.update();
+          forceProjectionRef.current = true;
+        },
       });
       setIs3DMode(true);
     }
   }, [is3DMode]);
 
-  // Reset North heading (pointing compass straight up)
   const resetNorth = useCallback(() => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
@@ -387,23 +872,24 @@ export default function ThreeZooMap({
 
     const dx = camera.position.x - controls.target.x;
     const dz = camera.position.z - controls.target.z;
-    const r = Math.hypot(dx, dz);
+    const r = Math.hypot(dx, dz) || 0.1;
     const currentY = camera.position.y;
 
+    gsap.killTweensOf(camera.position);
     gsap.to(camera.position, {
       x: controls.target.x,
       y: currentY,
       z: controls.target.z + r,
-      duration: 0.6,
+      duration: 0.55,
       ease: 'power2.out',
-      onUpdate: () => controls.update()
+      onUpdate: () => {
+        controls.update();
+        forceProjectionRef.current = true;
+      },
     });
   }, []);
 
-  const alignNorth = resetNorth;
-
-  // Tilt Up (closer to horizon)
-  const handleTiltUp = useCallback(() => {
+  const handleTilt = useCallback((deltaPhi) => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
     const camera = cameraRef.current;
@@ -414,10 +900,9 @@ export default function ThreeZooMap({
     const dx = camera.position.x - tx;
     const dy = camera.position.y - ty;
     const dz = camera.position.z - tz;
-    const r = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const phi = Math.acos(dy / r);
-
-    const targetPhi = Math.min(phi + 0.18, Math.PI * 0.44);
+    const r = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    const phi = Math.acos(Math.max(-1, Math.min(1, dy / r)));
+    const targetPhi = Math.max(0.18, Math.min(phi + deltaPhi, Math.PI * 0.41));
     const theta = Math.atan2(dx, dz);
 
     gsap.to(camera.position, {
@@ -426,124 +911,72 @@ export default function ThreeZooMap({
       z: tz + r * Math.sin(targetPhi) * Math.cos(theta),
       duration: 0.35,
       ease: 'power2.out',
-      onUpdate: () => controls.update()
+      onUpdate: () => {
+        controls.update();
+        forceProjectionRef.current = true;
+      },
     });
   }, []);
 
-  // Tilt Down (closer to overhead)
-  const handleTiltDown = useCallback(() => {
-    if (!controlsRef.current || !cameraRef.current) return;
-    const controls = controlsRef.current;
-    const camera = cameraRef.current;
-    const tx = controls.target.x;
-    const ty = controls.target.y;
-    const tz = controls.target.z;
-
-    const dx = camera.position.x - tx;
-    const dy = camera.position.y - ty;
-    const dz = camera.position.z - tz;
-    const r = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const phi = Math.acos(dy / r);
-
-    const targetPhi = Math.max(phi - 0.18, 0.16);
-    const theta = Math.atan2(dx, dz);
-
-    gsap.to(camera.position, {
-      x: tx + r * Math.sin(targetPhi) * Math.sin(theta),
-      y: ty + r * Math.cos(targetPhi),
-      z: tz + r * Math.sin(targetPhi) * Math.cos(theta),
-      duration: 0.35,
-      ease: 'power2.out',
-      onUpdate: () => controls.update()
-    });
-  }, []);
-
-  // Rotate Heading in Circle Direction (Left / Right by 45 degrees) - Snappy
   const handleRotate = useCallback((direction = 1) => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
     const camera = cameraRef.current;
     const tx = controls.target.x;
-    const ty = controls.target.y;
     const tz = controls.target.z;
 
     const dx = camera.position.x - tx;
     const dz = camera.position.z - tz;
     const r = Math.hypot(dx, dz);
     const currentAngle = Math.atan2(dx, dz);
-    const targetAngle = currentAngle + (direction * Math.PI / 4);
+    const targetAngle = currentAngle + direction * (Math.PI / 4);
 
     gsap.to(camera.position, {
       x: tx + Math.sin(targetAngle) * r,
       z: tz + Math.cos(targetAngle) * r,
       duration: 0.35,
       ease: 'power2.out',
-      onUpdate: () => controls.update()
-    });
-  }, []);
-
-  // Fast 360-Degree Continuous Cinematic Sweep in Circle (2.0s)
-  const handle360Spin = useCallback((direction = 1) => {
-    if (!controlsRef.current || !cameraRef.current) return;
-    const controls = controlsRef.current;
-    const camera = cameraRef.current;
-    const tx = controls.target.x;
-    const ty = controls.target.y;
-    const tz = controls.target.z;
-
-    const dx = camera.position.x - tx;
-    const dz = camera.position.z - tz;
-    const r = Math.hypot(dx, dz);
-    const currentAngle = Math.atan2(dx, dz);
-    const targetAngle = currentAngle + (direction * Math.PI * 2);
-
-    controls.enabled = false;
-    const anim = { angle: currentAngle };
-    gsap.to(anim, {
-      angle: targetAngle,
-      duration: 2.0,
-      ease: 'power2.inOut',
       onUpdate: () => {
-        camera.position.x = tx + Math.sin(anim.angle) * r;
-        camera.position.z = tz + Math.cos(anim.angle) * r;
         controls.update();
+        forceProjectionRef.current = true;
       },
-      onComplete: () => {
-        controls.enabled = true;
-        controls.update();
-      }
     });
   }, []);
 
-  // Zoom In / Zoom Out
   const handleZoom = useCallback((factor = 0.8) => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
     const camera = cameraRef.current;
-    const tx = controls.target.x;
-    const ty = controls.target.y;
-    const tz = controls.target.z;
+    const offset = new THREE.Vector3().subVectors(camera.position, controls.target);
+    offset.multiplyScalar(factor);
+    const nextDist = offset.length();
+    if (nextDist < 16 || nextDist > 135) return;
 
-    const targetCamX = tx + (camera.position.x - tx) * factor;
-    const targetCamY = ty + (camera.position.y - ty) * factor;
-    const targetCamZ = tz + (camera.position.z - tz) * factor;
-
+    const targetPos = new THREE.Vector3().copy(controls.target).add(offset);
     gsap.to(camera.position, {
-      x: targetCamX,
-      y: targetCamY,
-      z: targetCamZ,
+      x: targetPos.x,
+      y: targetPos.y,
+      z: targetPos.z,
       duration: 0.35,
       ease: 'power2.out',
-      onUpdate: () => controls.update()
+      onUpdate: () => {
+        controls.update();
+        forceProjectionRef.current = true;
+      },
     });
   }, []);
 
-  // Update animated 3D Light Pillar whenever activeMarker or focusTrigger changes
+  // Update animated 3D Light Beacon whenever activeMarker or focusTrigger changes
   useEffect(() => {
-    if (!beaconGroupRef.current || !activeMarker) return;
+    if (!beaconGroupRef.current) return;
     const beacon = beaconGroupRef.current;
-    const { x, y, z } = get3DCoords(activeMarker);
 
+    if (!activeMarker) {
+      beacon.visible = false;
+      return;
+    }
+
+    const { x, y, z } = get3DCoords(activeMarker);
     beacon.position.set(x, y, z);
     beacon.visible = true;
 
@@ -560,29 +993,33 @@ export default function ThreeZooMap({
     let curW = Math.max(container.clientWidth || rect.width || 800, 320);
     let curH = Math.max(container.clientHeight || rect.height || 580, 400);
 
-    // 1. Scene & Distant Horizon Fog
+    // 1. Scene & Atmospheric Sky Dome + Horizon Fog
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#071d14');
-    scene.fog = new THREE.Fog(0x071d14, 250, 600);
+    scene.background = new THREE.Color('#23423a');
+    scene.fog = new THREE.Fog(0xa8baa8, 175, 360);
     sceneRef.current = scene;
 
-    // 2. Camera Setup: Golden Isometric Perspective (Frames whole floating diorama prominently to fill the rectangle box)
-    const camera = new THREE.PerspectiveCamera(45, curW / curH, 0.5, 700);
-    camera.position.set(0, 36, 42);
+    const skyDome = createGoldenHourSkyDome(SUN_DIRECTION);
+    scene.add(skyDome.mesh);
+
+    // 2. Camera Setup: Elevated Architectural Panorama framing 100% of the Diorama
+    const camera = new THREE.PerspectiveCamera(42, curW / curH, 0.5, 650);
+    camera.position.set(0, 58, 78);
     cameraRef.current = camera;
 
-    // 3. WebGL Renderer
+    // 3. WebGL Renderer (PCFShadowMap + tuned ACESFilmicToneMapping)
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha: true,
-      powerPreference: 'high-performance'
+      alpha: false,
+      powerPreference: 'high-performance',
     });
     renderer.setSize(curW, curH);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.35;
+    renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     rendererRef.current = renderer;
 
     while (container.firstChild) {
@@ -591,374 +1028,274 @@ export default function ThreeZooMap({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
-    // 4. Orbit Controls with Flexible Touchpad & Mouse Navigation
+    const envRT = createSanctuaryEnvMap(renderer, SUN_DIRECTION);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.52;
+
+    // 4. Orbit Controls (Mouse Drag Orbit/Pan, Touch Pinch/Orbit/Pan, Trackpad Pinch & 2-Finger Pan)
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.enableZoom = false; // Disable wheel zoom so mouse wheel passes smoothly to page scroll
-    controls.rotateSpeed = 0.85; // Calibrated for responsive laptop touchpad click-and-drag
+    controls.enableZoom = false; // Enabled dynamically for touch pinch; wheel handled cleanly below
+    controls.zoomSpeed = 0.9;
+    controls.enableRotate = true;
+    controls.rotateSpeed = 0.85;
     controls.enablePan = true;
-    controls.screenSpacePanning = true; // Essential for natural 1:1 screen-aligned panning
+    controls.screenSpacePanning = true;
     controls.panSpeed = 1.0;
-    controls.minDistance = 18;
-    controls.maxDistance = 75; // Maintains optimal presentation scale within the rectangle box
-    controls.maxPolarAngle = Math.PI * 0.42; // Keeps camera comfortably above horizon, never showing underside
-    controls.minPolarAngle = 0.12; // Allows nearly top-down perspective
-    controls.target.set(0, -1.0, 0);
-
-    controls.minAzimuthAngle = -Infinity;
-    controls.maxAzimuthAngle = Infinity;
-
-    // Zero auto-rotation: map stays completely steady unless user intentionally toggles
-    controls.autoRotate = false;
-    controls.autoRotateSpeed = 2.0;
-
-    // Custom zoom & pan handling for seamless laptop touchpad gestures
-    controls.enableZoom = false;
-
+    controls.minDistance = 12;
+    controls.maxDistance = 135;
+    controls.maxPolarAngle = Math.PI * 0.44;
+    controls.minPolarAngle = 0.14;
+    controls.target.set(0, -1.2, 0);
     controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
-      TWO: THREE.TOUCH.DOLLY_PAN
+      TWO: THREE.TOUCH.DOLLY_PAN,
     };
-
     controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.PAN
+      RIGHT: THREE.MOUSE.PAN,
     };
-
+    controls.autoRotate = isAutoRotateRef.current;
+    controls.autoRotateSpeed = 1.4;
+    controls.update();
     controlsRef.current = controls;
 
-    // High-Precision Flexible Touchpad & Wheel Engine
-    const onCanvasWheel = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const domEl = renderer.domElement;
 
+    // Enable OrbitControls native two-finger pinch-to-zoom on touchscreens without stealing desktop wheel scroll
+    const onCanvasPointerDown = (e) => {
+      if (controlsRef.current) {
+        controlsRef.current.enableZoom = e.pointerType === 'touch';
+      }
+    };
+    domEl.addEventListener('pointerdown', onCanvasPointerDown, { capture: true });
+
+    const onCanvasWheel = (e) => {
       const ctrl = controlsRef.current;
       const cam = cameraRef.current;
       if (!ctrl || !cam) return;
 
-      // 1. Pinch-to-zoom on laptop trackpad (Chrome/Edge/Firefox set ctrlKey: true on touchpad pinch)
-      // OR standard desktop physical mouse wheel (large discrete deltaY with deltaMode 1 or 0 and no deltaX)
-      const isTouchpadPinch = e.ctrlKey;
-      const isMouseWheel = e.deltaMode === 1 || (!e.ctrlKey && Math.abs(e.deltaX) === 0 && Math.abs(e.deltaY) >= 80);
+      // Ensure desktop wheel never triggers OrbitControls' built-in wheel dolly after a touch gesture
+      ctrl.enableZoom = false;
 
-      if (isTouchpadPinch || isMouseWheel) {
-        // Silky progressive dolly zoom
-        const zoomSensitivity = isTouchpadPinch ? 0.007 : 0.0022;
-        const rawFactor = 1 + (e.deltaY * zoomSensitivity);
-        const factor = Math.min(Math.max(rawFactor, 0.82), 1.22);
+      const isPinchOrCtrl = e.ctrlKey || e.metaKey;
+      const isShiftPan = e.shiftKey && Math.abs(e.deltaY) > 0;
+      const isTrackpadSwipePan = Math.abs(e.deltaX) > 1.5;
 
+      // 1. Pinch-to-Zoom (trackpad), Ctrl+Scroll, or vertical Wheel in Fullscreen mode
+      if (isPinchOrCtrl || (isFullscreenRef.current && !isTrackpadSwipePan && !isShiftPan)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const zoomSensitivity = isPinchOrCtrl ? 0.007 : 0.0022;
+        const rawFactor = 1 + e.deltaY * zoomSensitivity;
+        const factor = Math.min(Math.max(rawFactor, 0.8), 1.25);
         const offset = new THREE.Vector3().subVectors(cam.position, ctrl.target);
         offset.multiplyScalar(factor);
-
-        const dist = offset.length();
-        if (dist >= ctrl.minDistance && dist <= ctrl.maxDistance) {
-          cam.position.copy(ctrl.target).add(offset);
-          ctrl.update();
-        }
+        const clampedDist = THREE.MathUtils.clamp(offset.length(), ctrl.minDistance, ctrl.maxDistance);
+        offset.setLength(clampedDist);
+        cam.position.copy(ctrl.target).add(offset);
+        ctrl.update();
+        needsUiUpdate = true;
         return;
       }
 
-      // 2. Flexible 2-Finger Touchpad Pan:
-      // Gliding 2 fingers across laptop trackpad smoothly moves the sanctuary diorama in 3D!
-      const currentDist = cam.position.distanceTo(ctrl.target);
-      const panSensitivity = Math.max(0.025, (currentDist / 550) * 0.65);
+      // 2. 2-Finger Trackpad Pan (horizontal + diagonal/vertical delta) or Shift+Scroll Pan
+      if (isTrackpadSwipePan || isShiftPan) {
+        e.preventDefault();
+        e.stopPropagation();
+        const currentDist = cam.position.distanceTo(ctrl.target);
+        const panSensitivity = Math.max(0.025, (currentDist / 550) * 0.65);
 
-      // Camera right vector (screen-aligned horizontal axis)
-      const vRight = new THREE.Vector3();
-      vRight.crossVectors(cam.up, cam.getWorldDirection(new THREE.Vector3()).negate()).normalize();
+        const vRight = new THREE.Vector3();
+        vRight.crossVectors(cam.up, cam.getWorldDirection(new THREE.Vector3()).negate()).normalize();
 
-      // Ground-plane forward vector (screen-aligned vertical axis projected on XZ)
-      const vForward = new THREE.Vector3();
-      cam.getWorldDirection(vForward);
-      vForward.y = 0;
-      vForward.normalize();
+        const vForward = new THREE.Vector3();
+        cam.getWorldDirection(vForward);
+        vForward.y = 0;
+        if (vForward.lengthSq() > 1e-6) vForward.normalize();
 
-      const dx = (e.deltaX || 0) * panSensitivity;
-      const dz = (e.deltaY || 0) * panSensitivity;
+        const moveX = (isShiftPan && Math.abs(e.deltaX) <= 1.5 ? e.deltaY : e.deltaX) * panSensitivity;
+        const moveZ = (isShiftPan ? 0 : e.deltaY) * panSensitivity;
 
-      const panOffset = new THREE.Vector3()
-        .addScaledVector(vRight, dx)
-        .addScaledVector(vForward, -dz);
+        const panOffset = new THREE.Vector3()
+          .addScaledVector(vRight, moveX)
+          .addScaledVector(vForward, -moveZ);
 
-      ctrl.target.add(panOffset);
-      cam.position.add(panOffset);
+        ctrl.target.add(panOffset);
+        cam.position.add(panOffset);
+        clampTargetWithCamera(ctrl, cam);
+        ctrl.update();
+        needsUiUpdate = true;
+        return;
+      }
 
-      // Soft clamp target within sanctuary bounds
-      ctrl.target.x = THREE.MathUtils.clamp(ctrl.target.x, -65, 65);
-      ctrl.target.z = THREE.MathUtils.clamp(ctrl.target.z, -45, 45);
-      ctrl.target.y = THREE.MathUtils.clamp(ctrl.target.y, -5, 15);
-
-      ctrl.update();
+      // 3. Unmodified vertical scroll on inline view -> let page scroll cleanly & flash gesture hint
+      flashGestureHint('Hold Ctrl + Scroll (or Pinch) to Zoom • Drag to Rotate • Right-Drag to Pan');
     };
 
-    const domEl = renderer.domElement;
-    domEl.addEventListener('wheel', onCanvasWheel, { passive: false });
+    domEl.addEventListener('wheel', onCanvasWheel, { passive: false, capture: true });
 
-    const onCanvasDblClick = () => {
-      handleZoom(0.75);
-    };
+    const onCanvasDblClick = () => handleZoom(0.75);
     domEl.addEventListener('dblclick', onCanvasDblClick);
 
-    // 5. Lighting Setup
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.85);
-    scene.add(ambientLight);
+    const handleResetView = () => {
+      setTimeout(() => resetToFrontView(true), 50);
+    };
+    window.addEventListener('start-zoo-map-orbit', handleResetView);
+    window.addEventListener('reset-zoo-map-view', handleResetView);
 
-    const sunLight = new THREE.DirectionalLight(0xffffff, 3.2);
-    sunLight.position.set(40, 80, 35);
+    // 5. Golden-Hour Sanctuary Key Sunlight + Sky Hemisphere + Cool Rim Fill
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x244a2a, 1.05);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff1d6, 2.25);
+    sunLight.position.set(56, 72, 46);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 2048;
     sunLight.shadow.mapSize.height = 2048;
-    sunLight.shadow.camera.near = 10;
-    sunLight.shadow.camera.far = 180;
-    sunLight.shadow.camera.left = -60;
-    sunLight.shadow.camera.right = 60;
-    sunLight.shadow.camera.top = 40;
-    sunLight.shadow.camera.bottom = -40;
-    sunLight.shadow.bias = -0.0005;
+    sunLight.shadow.camera.near = 12;
+    sunLight.shadow.camera.far = 195;
+    sunLight.shadow.camera.left = -64;
+    sunLight.shadow.camera.right = 64;
+    sunLight.shadow.camera.top = 44;
+    sunLight.shadow.camera.bottom = -44;
+    sunLight.shadow.bias = -0.0004;
+    sunLight.shadow.normalBias = 0.035;
+    sunLight.shadow.radius = 2.6;
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.9);
-    rimLight.position.set(-45, 30, -35);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.58);
+    rimLight.position.set(-55, 38, -42);
     scene.add(rimLight);
 
-    // 6. Floating Sanctuary Continent Group (All meshes levitate together)
+    // 6. Diorama Group
     const islandGroup = new THREE.Group();
     scene.add(islandGroup);
     islandGroupRef.current = islandGroup;
 
-    // 7. 3D Terrain Geometry with Elevation Relief
-    const terrainGeo = new THREE.PlaneGeometry(MAP_W, MAP_D, 120, 75);
+    // 7. High-Resolution Sculpted Terrain (192x112 + Bump & Roughness Maps)
+    const segX = 192;
+    const segZ = 112;
+    const terrainGeo = new THREE.PlaneGeometry(DIORAMA_SIZE.width, DIORAMA_SIZE.depth, segX, segZ);
     terrainGeo.rotateX(-Math.PI / 2);
 
     const posAttr = terrainGeo.attributes.position;
     for (let i = 0; i < posAttr.count; i++) {
       const vx = posAttr.getX(i);
       const vz = posAttr.getZ(i);
-      const vy = getTerrainElevation(vx, vz);
-      posAttr.setY(i, vy);
+      posAttr.setY(i, geoCtx.getElevation(vx, vz));
     }
     terrainGeo.computeVertexNormals();
 
+    const terrainMaps =
+      typeof zoo3D.createSanctuaryTerrainMaps === 'function'
+        ? zoo3D.createSanctuaryTerrainMaps(geoCtx)
+        : { map: zoo3D.createSanctuaryTerrainTexture(geoCtx) };
+
     const terrainMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.18,
+      map: terrainMaps.map,
+      bumpMap: terrainMaps.bumpMap || null,
+      bumpScale: 0.35,
+      roughnessMap: terrainMaps.roughnessMap || null,
+      roughness: terrainMaps.roughnessMap ? 1.0 : 0.94,
       metalness: 0.0,
-      flatShading: false
+      envMapIntensity: 0.24,
     });
     const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
     terrainMesh.receiveShadow = true;
-    terrainMesh.castShadow = false;
     islandGroup.add(terrainMesh);
-    terrainMeshRef.current = terrainMesh;
 
-    // Load High-Definition 4K Nandankanan Zoo Map Texture
-    const textureLoader = new THREE.TextureLoader();
-    textureLoader.load(
-      '/images/nandankanan_zoo_map_4k.jpg',
-      (mapTexture) => {
-        mapTexture.colorSpace = THREE.SRGBColorSpace;
-        const maxAniso = renderer.capabilities.getMaxAnisotropy();
-        mapTexture.anisotropy = maxAniso;
-        mapTexture.generateMipmaps = true;
-        mapTexture.minFilter = THREE.LinearMipmapLinearFilter;
-        mapTexture.magFilter = THREE.LinearFilter;
-        terrainMat.map = mapTexture;
-        terrainMat.roughness = 0.18;
-        terrainMat.metalness = 0.0;
-        terrainMat.color.setHex(0xffffff);
-        terrainMat.needsUpdate = true;
-      },
-      undefined,
-      (err) => {
-        console.warn('Map texture load note, fallback green terrain active:', err);
-      }
+    // 8. Flush Rectangular Geological Cutaway Plinth (1:1 perimeter edge alignment)
+    const plinth = zoo3D.createFlushDioramaPlinth(
+      DIORAMA_SIZE.width,
+      DIORAMA_SIZE.depth,
+      geoCtx.getElevation,
+      segX,
+      segZ
     );
+    islandGroup.add(plinth.group);
 
-    // 8. Organic Floating Bedrock Island Hull (Tapered rock cone down to y = -15.5)
-    const floatingBaseGeo = createFloatingIslandBase(MAP_W, MAP_D);
-    const floatingBaseMat = new THREE.MeshStandardMaterial({
-      color: 0x143222,
-      roughness: 0.85,
-      metalness: 0.08,
-      flatShading: true
-    });
-    const floatingBaseMesh = new THREE.Mesh(floatingBaseGeo, floatingBaseMat);
-    floatingBaseMesh.castShadow = true;
-    floatingBaseMesh.receiveShadow = true;
-    islandGroup.add(floatingBaseMesh);
-
-    // 9. Soft Floating Ground Shadow Plane (Grounded right under base at y = -16.0)
+    // 9. Soft Under-Diorama Ground Drop Shadow
     const shadowCanvas = document.createElement('canvas');
     shadowCanvas.width = 512;
     shadowCanvas.height = 256;
-    const shadowCtx = shadowCanvas.getContext('2d');
-    const shadowGrad = shadowCtx.createRadialGradient(256, 128, 10, 256, 128, 240);
-    shadowGrad.addColorStop(0, 'rgba(0, 15, 8, 0.75)');
-    shadowGrad.addColorStop(0.5, 'rgba(0, 15, 8, 0.45)');
-    shadowGrad.addColorStop(0.85, 'rgba(0, 15, 8, 0.12)');
-    shadowGrad.addColorStop(1, 'rgba(0, 15, 8, 0)');
-    shadowCtx.fillStyle = shadowGrad;
-    shadowCtx.fillRect(0, 0, 512, 256);
+    const sCtx = shadowCanvas.getContext('2d');
+    const sGrad = sCtx.createRadialGradient(256, 128, 20, 256, 128, 240);
+    sGrad.addColorStop(0, 'rgba(6, 18, 12, 0.65)');
+    sGrad.addColorStop(0.6, 'rgba(6, 18, 12, 0.28)');
+    sGrad.addColorStop(1, 'rgba(6, 18, 12, 0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 512, 256);
 
     const shadowTexture = new THREE.CanvasTexture(shadowCanvas);
-    const shadowGeo = new THREE.PlaneGeometry(MAP_W * 1.35, MAP_D * 1.35);
+    const shadowGeo = new THREE.PlaneGeometry(DIORAMA_SIZE.width * 1.24, DIORAMA_SIZE.depth * 1.24);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
       map: shadowTexture,
       transparent: true,
-      opacity: 0.65,
-      depthWrite: false
+      opacity: 0.48,
+      depthWrite: false,
     });
     const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
-    shadowMesh.position.y = -5.2;
+    shadowMesh.position.y = -5.95;
     scene.add(shadowMesh);
-    shadowMeshRef.current = shadowMesh;
 
-    // 12. Lake Kanjia Shimmering 3D Water Surface
-    const waterGeo = new THREE.PlaneGeometry(36, 20, 24, 24);
-    waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x0284c7,
-      roughness: 0.06,
-      metalness: 0.82,
-      transparent: true,
-      opacity: 0.75
-    });
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    waterMesh.position.set(28, -0.42, -14);
-    islandGroup.add(waterMesh);
-    waterMeshRef.current = waterMesh;
+    // 10. Real 82-pt Carved Kanjia Lake with Fresnel & Ripple Specular Water Shader
+    const lake = zoo3D.createShapedKanjiaLake(geoCtx.lakePoly);
+    const enhancedWater = createEnhancedLakeMaterial(lake, SUN_DIRECTION);
+    lake.waterMesh.material = enhancedWater.mat;
+    lake.waterMesh.receiveShadow = true;
+    islandGroup.add(lake.waterMesh);
 
-    // 13. 3D Miniature Sal & Teak Forest Trees
-    const treeGroup = new THREE.Group();
-    const trunkGeo = new THREE.CylinderGeometry(0.12, 0.18, 1.3, 6);
-    const foliageGeo1 = new THREE.ConeGeometry(0.85, 1.7, 6);
-    const foliageGeo2 = new THREE.ConeGeometry(0.68, 1.4, 6);
+    // 11. Extruded Terrain-Hugging Internal Zoo Roads, Safari Trails & Toy Train Track
+    const roads = zoo3D.buildRoadAndRailwayMeshes(geoCtx);
+    islandGroup.add(roads.group);
 
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3d271d, roughness: 0.9 });
-    const foliageMatA = new THREE.MeshStandardMaterial({ color: 0x1b4332, roughness: 0.7 });
-    const foliageMatB = new THREE.MeshStandardMaterial({ color: 0x2d6a4f, roughness: 0.7 });
-    const foliageMatC = new THREE.MeshStandardMaterial({ color: 0x40916c, roughness: 0.7 });
-    const foliageMats = [foliageMatA, foliageMatB, foliageMatC];
+    // 12. Authentic Nandankanan Architecture, Sculpted Habitats & Moving Vehicles
+    const arch = zoo3D.buildSanctuaryArchitecture(geoCtx);
+    islandGroup.add(arch.group);
 
-    const treeCount = 95;
-    for (let i = 0; i < treeCount; i++) {
-      const angle = (i / treeCount) * Math.PI * 2;
-      const rx = (Math.cos(angle) * 0.44 + (Math.sin(i * 3.7) * 0.06)) * MAP_W;
-      const rz = (Math.sin(angle) * 0.44 + (Math.cos(i * 4.3) * 0.06)) * MAP_D;
+    // 13. Tropical Forest Canopy, Palms & Granite Boulders + Subtle Wind Sway
+    const forest = zoo3D.buildInstancedForest(geoCtx, DIORAMA_SIZE.width, DIORAMA_SIZE.depth);
+    const windUniform = { value: 0 };
+    applyFoliageWindShader(forest, windUniform);
+    islandGroup.add(forest.group);
 
-      if (rx > 14 && rz < -6) continue;
-
-      const ry = getTerrainElevation(rx, rz);
-
-      const tree = new THREE.Group();
-      tree.position.set(rx, ry, rz);
-
-      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-      trunk.position.y = 0.65;
-      trunk.castShadow = true;
-      tree.add(trunk);
-
-      const foliageMat = foliageMats[i % foliageMats.length];
-      const cone1 = new THREE.Mesh(foliageGeo1, foliageMat);
-      cone1.position.y = 1.6;
-      cone1.castShadow = true;
-      tree.add(cone1);
-
-      const cone2 = new THREE.Mesh(foliageGeo2, foliageMat);
-      cone2.position.y = 2.4;
-      cone2.castShadow = true;
-      tree.add(cone2);
-
-      const scale = 0.75 + (Math.sin(i * 1.5) + 1) * 0.25;
-      tree.scale.set(scale, scale, scale);
-
-      treeGroup.add(tree);
-    }
-    islandGroup.add(treeGroup);
-    treeGroupRef.current = treeGroup;
-
-    // 14. 3D Target Identification Beacon
-    const beaconGroup = new THREE.Group();
-
-    const pillarGeo = new THREE.CylinderGeometry(0.08, 0.65, 36, 16, 1, true);
-    const pillarMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.22,
+    // 14. Subtle Habitat Locator Rings (low-profile bronze-gold so sculpted animals/pools stand out)
+    const markerRingGeo = new THREE.RingGeometry(1.05, 1.2, 32);
+    markerRingGeo.rotateX(-Math.PI / 2);
+    const markerRingMat = new THREE.MeshBasicMaterial({
+      color: '#c8a96b',
       side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
-    const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-    pillar.position.y = 18;
-    beaconGroup.add(pillar);
-
-    const coreGeo = new THREE.CylinderGeometry(0.02, 0.05, 36, 8);
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
       transparent: true,
-      opacity: 0.45,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
+      opacity: 0.28,
+      depthWrite: false,
     });
-    const coreBeam = new THREE.Mesh(coreGeo, coreMat);
-    coreBeam.position.y = 18;
-    beaconGroup.add(coreBeam);
-
-    const ringGeo1 = new THREE.RingGeometry(1.2, 1.45, 32);
-    ringGeo1.rotateX(-Math.PI / 2);
-    const ringMat1 = new THREE.MeshBasicMaterial({
-      color: 0x10b981,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending
+    markers.forEach((m) => {
+      const p = get3DCoords(m);
+      const ring = new THREE.Mesh(markerRingGeo, markerRingMat);
+      ring.position.set(p.x, p.y + 0.08, p.z);
+      islandGroup.add(ring);
     });
-    const ring1 = new THREE.Mesh(ringGeo1, ringMat1);
-    ring1.position.y = 0.05;
-    beaconGroup.add(ring1);
 
-    const ringGeo2 = new THREE.RingGeometry(2.0, 2.25, 32);
-    ringGeo2.rotateX(-Math.PI / 2);
-    const ringMat2 = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.35,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending
-    });
-    const ring2 = new THREE.Mesh(ringGeo2, ringMat2);
-    ring2.position.y = 0.08;
-    beaconGroup.add(ring2);
+    // 15. Soft Radial Target Light Beacon
+    const beacon = createTargetBeaconGroup();
+    islandGroup.add(beacon.group);
+    beaconGroupRef.current = beacon.group;
 
-    islandGroup.add(beaconGroup);
-    beaconGroupRef.current = beaconGroup;
+    // 16. Event-Driven Projection + Three.Timer Animation Loop (Zero Deprecation Warnings)
+    const timer = new THREE.Timer();
+    timer.connect(document);
 
-    if (activeMarker) {
-      const { x, y, z } = get3DCoords(activeMarker);
-      beaconGroup.position.set(x, y, z);
-      beaconGroup.visible = true;
-      if (isolateMarkerId || activeMarker._isolate) {
-        setTimeout(() => {
-          flyToAnimal(activeMarker, true);
-        }, 120);
-      }
-    } else {
-      beaconGroup.visible = false;
-    }
-
-    // 15. Animation Loop & Intelligent Event-Driven Screen Projection for HTML Badges
-    let clock = new THREE.Clock();
     let needsUiUpdate = true;
     let isMapVisible = true;
     let lastUiUpdate = 0;
 
-    // Only update camera heading and projection when controls change or when animating
     const onControlsChange = () => {
       needsUiUpdate = true;
     };
@@ -966,150 +1303,215 @@ export default function ThreeZooMap({
 
     const updateProjection = (force = false) => {
       const now = performance.now();
-      if (!force && now - lastUiUpdate < 60) return;
+      if (!force && now - lastUiUpdate < 50) return;
       lastUiUpdate = now;
       needsUiUpdate = false;
+      forceProjectionRef.current = false;
 
       const camPos = camera.position;
       const targetPos = controls.target;
       const dx = camPos.x - targetPos.x;
-      const dy = camPos.y - targetPos.y;
       const dz = camPos.z - targetPos.z;
-
-      // Heading (azimuth): angle around Y axis
       const headingRad = Math.atan2(dx, dz);
-      const headingDeg = Math.round(((headingRad * 180 / Math.PI + 360) % 360) * 10) / 10;
+      const headingDeg = Math.round(((headingRad * 180) / Math.PI + 360) % 360 * 10) / 10;
       setCameraHeading((prev) => (Math.abs(prev - headingDeg) > 0.5 ? headingDeg : prev));
-
-      // Pitch: angle from horizon
-      const groundDist = Math.hypot(dx, dz);
-      const pitchDeg = Math.round((Math.atan2(dy, groundDist) * 180 / Math.PI) * 10) / 10;
-      setCameraPitch((prev) => (Math.abs(prev - pitchDeg) > 0.5 ? pitchDeg : prev));
 
       const w = curW;
       const h = curH;
+      const avoidRects = getHudAvoidRects(
+        w,
+        h,
+        isFullscreenRef.current,
+        Boolean(activeMarkerRef.current),
+        Boolean(isolateMarkerIdRef.current)
+      );
 
+      // Project Animal Markers + Resolve Collisions & HUD Avoidance
       const projected = markers
         .filter((m) => {
-          if (isolateMarkerIdRef.current) return m.id === isolateMarkerIdRef.current;
+          if (isolateMarkerIdRef.current !== null && isolateMarkerIdRef.current !== undefined) {
+            return m.id === isolateMarkerIdRef.current || m.animal_slug === isolateMarkerIdRef.current;
+          }
           return selectedCategoryRef.current === 'all' || m.category === selectedCategoryRef.current;
         })
-        .map((marker) => {
-          const { x, y, z } = get3DCoords(marker);
-          const worldPos = new THREE.Vector3(x, y + 2.2, z);
+        .map((m) => {
+          const coords = get3DCoords(m);
+          const worldVec = new THREE.Vector3(coords.x, coords.y + 1.0, coords.z);
+          islandGroup.localToWorld(worldVec);
+          const distToCam = worldVec.distanceTo(camera.position);
+          const v = worldVec.clone().project(camera);
 
-          // Apply islandGroup world matrix so HTML pins follow floating levitation and rotation!
-          if (islandGroupRef.current) {
-            worldPos.applyMatrix4(islandGroupRef.current.matrixWorld);
-          }
-
-          worldPos.project(camera);
-
-          const isVisible = worldPos.z < 1;
-          const screenX = (worldPos.x * 0.5 + 0.5) * w;
-          const screenY = (-worldPos.y * 0.5 + 0.5) * h;
+          const isBehind = v.z > 1;
+          const sx = (v.x * 0.5 + 0.5) * w;
+          const sy = (-v.y * 0.5 + 0.5) * h;
+          const inViewport = !isBehind && sx >= -20 && sx <= w + 20 && sy >= -20 && sy <= h + 20;
 
           return {
-            id: marker.id,
-            marker,
-            screenX,
-            screenY,
-            isVisible,
-            zIndex: Math.round((1 - worldPos.z) * 1000)
+            id: m.id,
+            marker: m,
+            screenX: sx,
+            screenY: sy,
+            isVisible: inViewport,
+            zIndex: Math.round(500 - distToCam),
           };
         });
 
-      setPinPositions(projected);
+      const resolvedPins = resolvePinOverlaps(projected, w, h, avoidRects);
+      setPinPositions(resolvedPins);
+
+      // Project Key Architectural Landmarks (suppressed when colliding with pins or HUD)
+      if (showLandmarksRef.current) {
+        const lmProj = geoCtx.landmarks.map((lm) => {
+          const ly = geoCtx.getElevation(lm.world.x, lm.world.z);
+          const worldVec = new THREE.Vector3(lm.world.x, ly + 2.2, lm.world.z);
+          islandGroup.localToWorld(worldVec);
+          const v = worldVec.clone().project(camera);
+          const sx = (v.x * 0.5 + 0.5) * w;
+          const sy = (-v.y * 0.5 + 0.5) * h;
+          const isVisible = v.z <= 1 && sx >= 40 && sx <= w - 40 && sy >= 40 && sy <= h - 65;
+          return {
+            id: lm.id,
+            name: lm.name,
+            badge: lm.badge,
+            screenX: sx,
+            screenY: sy,
+            isVisible,
+          };
+        });
+        setLandmarkPositions(filterNonCollidingLandmarks(lmProj, resolvedPins, w, h, avoidRects));
+      } else {
+        setLandmarkPositions([]);
+      }
     };
 
-    // Initial projection
-    updateProjection(true);
+    const tempVec = new THREE.Vector3();
+    const tempTangent = new THREE.Vector3();
+    const wrapUnit = (val) => {
+      if (!Number.isFinite(val)) return 0;
+      const wrapped = ((val % 1) + 1) % 1;
+      return Math.min(0.999999, Math.max(0, wrapped));
+    };
 
-    // Pause Three.js rendering completely when map is outside viewport to eliminate GPU/CPU lag
-    const visibilityObserver = new IntersectionObserver(
-      (entries) => {
-        isMapVisible = entries[0]?.isIntersecting ?? true;
-        if (isMapVisible) {
-          needsUiUpdate = true;
-        }
-      },
-      { threshold: 0.05 }
-    );
-    visibilityObserver.observe(container);
+    const updateVehiclesAtTime = (t) => {
+      // Boats gently bobbing on Kanjia Lake
+      arch.boats?.forEach((b) => {
+        const baseY = b.baseY !== undefined ? b.baseY : -0.24;
+        b.mesh.position.y = baseY + Math.sin(t * 1.35 + b.phase) * 0.036;
+        b.mesh.rotation.z = Math.sin(t * 1.1 + b.phase) * 0.042;
+        b.mesh.rotation.x = Math.cos(t * 0.85 + b.phase) * 0.022;
+      });
 
-    const animate = () => {
+      // Aerial Ropeway Gondolas gliding continuously over Kanjia Lake
+      if (arch.ropewayCurve && arch.gondolas?.length > 0) {
+        arch.gondolas.forEach((g, idx) => {
+          let u = wrapUnit(t * 0.036 + g.tOffset);
+          if (g.dir < 0) u = wrapUnit(1 - u);
+          arch.ropewayCurve.getPointAt(u, tempVec);
+          g.mesh.position.set(tempVec.x + g.laneX, tempVec.y, tempVec.z);
+          g.mesh.rotation.z = Math.sin(t * 1.6 + idx * 1.7) * 0.038;
+        });
+      }
+
+      // 3-Coach Eco Toy Train cruising along its 1.65 km scenic loop
+      if (arch.trainCurve && arch.trainCoaches?.length > 0) {
+        arch.trainCoaches.forEach((c) => {
+          const u = wrapUnit(t * 0.042 - c.lag);
+          arch.trainCurve.getPointAt(u, tempVec);
+          arch.trainCurve.getTangentAt(u, tempTangent);
+          c.mesh.position.copy(tempVec);
+          c.mesh.lookAt(tempVec.x + tempTangent.x, tempVec.y + tempTangent.y, tempVec.z + tempTangent.z);
+        });
+      }
+    };
+
+    const animate = (timestamp) => {
       animFrameRef.current = requestAnimationFrame(animate);
-
-      // Skip render when map is not on screen (frees 100% GPU for smooth page scrolling)
       if (!isMapVisible) return;
 
-      const elapsedTime = clock.getElapsedTime();
+      timer.update(timestamp);
+      const t = Math.max(0, timer.getElapsed());
 
-      // Graceful, attractive floating levitation motion
-      // Smooth sinusoidal elevation wave that makes the 3D diorama hover majestically in space
-      const floatY = Math.sin(elapsedTime * 1.1) * 0.65;
-
-      islandGroup.position.y = floatY;
-      islandGroup.rotation.x = 0; // Keep level so terrain is upright, crisp & readable!
-      islandGroup.rotation.z = 0;
-      islandGroup.updateMatrixWorld();
-
-      // Dynamic breathing ground shadow scaling with height
-      if (shadowMeshRef.current) {
-        const shadowScale = 1.0 + floatY * 0.035;
-        shadowMeshRef.current.scale.set(shadowScale, 1, shadowScale);
-        shadowMeshRef.current.material.opacity = Math.max(0.3, 0.58 - floatY * 0.06);
+      // Atmospheric sky drift, water ripples & wind sway
+      skyDome.uniforms.uTime.value = t;
+      enhancedWater.uniforms.uTime.value = t;
+      windUniform.value = t;
+      if (lake.waterTex) {
+        lake.waterTex.offset.x = t * 0.011;
+        lake.waterTex.offset.y = t * 0.007;
+      }
+      if (lake.waterNormalTex) {
+        lake.waterNormalTex.offset.x = -t * 0.009;
+        lake.waterNormalTex.offset.y = t * 0.012;
       }
 
-      controls.update();
+      updateVehiclesAtTime(t);
 
-      // Animate Light Beacon
-      if (beaconGroup.visible) {
-        pillar.rotation.y = elapsedTime * 1.2;
-        ring1.rotation.y = -elapsedTime * 1.6;
-        ring2.rotation.y = elapsedTime * 1.3;
-        const pulse = 0.22 + Math.sin(elapsedTime * 4.0) * 0.1;
-        pillarMat.opacity = pulse;
-        ringMat1.opacity = 0.45 + Math.sin(elapsedTime * 4.0) * 0.18;
+      // Rotating Ropeway sheave wheels, bobbing birds & breathing miniature wildlife
+      if (typeof arch.updateAnimations === 'function') {
+        arch.updateAnimations(t);
+      } else if (Array.isArray(arch.wildlifeAnimations)) {
+        arch.wildlifeAnimations.forEach((anim) => {
+          if (typeof anim?.update === 'function') {
+            anim.update(t);
+          }
+        });
       }
 
-      // Animate Lake Kanjia water sheen
-      if (waterMesh) {
-        waterMat.opacity = 0.74 + Math.sin(elapsedTime * 2.0) * 0.07;
+      // Target beacon subtle pulse
+      if (beacon.group.visible) {
+        const pulse = 0.88 + Math.sin(t * 3.0) * 0.12;
+        beacon.uniforms.uPulse.value = pulse;
+        const sc = 1 + Math.sin(t * 3.2) * 0.12;
+        beacon.pulseRing.scale.set(sc, 1, sc);
+        beacon.outerRing.scale.set(1.04 - Math.sin(t * 3.2) * 0.06, 1, 1.04 - Math.sin(t * 3.2) * 0.06);
       }
 
-      if (needsUiUpdate) {
-        updateProjection();
+      if (controls.autoRotate || controls.enableDamping) {
+        const moved = controls.update();
+        if (moved) needsUiUpdate = true;
+      }
+
+      if (forceProjectionRef.current) {
+        updateProjection(true);
+      } else if (needsUiUpdate) {
+        updateProjection(false);
       }
 
       renderer.render(scene, camera);
     };
 
-    animate();
+    updateVehiclesAtTime(0);
+    updateProjection(true);
+    renderer.render(scene, camera);
+    animFrameRef.current = requestAnimationFrame(animate);
 
-    // Listen for custom navigation event from navbar or hero buttons to reset view cleanly
-    const handleResetView = () => {
-      resetToFrontView(true);
-    };
-    window.addEventListener('start-zoo-map-orbit', handleResetView);
-    window.addEventListener('reset-zoo-map-view', handleResetView);
+    // Pause WebGL render when off-screen so page scroll stays 60 FPS
+    const visibilityObserver = new IntersectionObserver(
+      ([entry]) => {
+        isMapVisible = entry.isIntersecting;
+      },
+      { threshold: 0.02 }
+    );
+    visibilityObserver.observe(container);
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const { width: newW, height: newH } = entry.contentRect;
+        const newW = Math.round(entry.contentRect.width);
+        const newH = Math.round(entry.contentRect.height);
         if (newW > 100 && newH > 100) {
           curW = newW;
           curH = newH;
           camera.aspect = newW / newH;
           camera.updateProjectionMatrix();
           renderer.setSize(newW, newH);
-          needsUiUpdate = true;
+          forceProjectionRef.current = true;
         }
       }
     });
     resizeObserver.observe(container);
 
     return () => {
+      timer.dispose();
       window.removeEventListener('start-zoo-map-orbit', handleResetView);
       window.removeEventListener('reset-zoo-map-view', handleResetView);
       visibilityObserver.disconnect();
@@ -1117,20 +1519,49 @@ export default function ThreeZooMap({
       resizeObserver.disconnect();
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
       if (renderer.domElement) {
-        renderer.domElement.removeEventListener('wheel', onCanvasWheel);
+        renderer.domElement.removeEventListener('pointerdown', onCanvasPointerDown, { capture: true });
+        renderer.domElement.removeEventListener('wheel', onCanvasWheel, { capture: true });
         renderer.domElement.removeEventListener('dblclick', onCanvasDblClick);
         if (container.contains(renderer.domElement)) {
           container.removeChild(renderer.domElement);
         }
       }
+      envRT.dispose();
       renderer.dispose();
+      skyDome.geo.dispose();
+      skyDome.mat.dispose();
       terrainGeo.dispose();
-      if (typeof floatingBaseGeo !== 'undefined' && floatingBaseGeo) floatingBaseGeo.dispose();
+      terrainMat.dispose();
+      terrainMaps.map?.dispose();
+      terrainMaps.bumpMap?.dispose();
+      terrainMaps.roughnessMap?.dispose();
       shadowGeo.dispose();
-      waterGeo.dispose();
+      shadowMat.dispose();
+      shadowTexture.dispose();
+      lake.waterGeo?.dispose();
+      lake.waterMat?.dispose();
+      enhancedWater.mat.dispose();
+      lake.waterTex?.dispose();
+      lake.waterNormalTex?.dispose();
+      markerRingGeo.dispose();
+      markerRingMat.dispose();
+      beacon.geos.forEach((g) => g.dispose());
+      beacon.mats.forEach((m) => m.dispose());
+      plinth.geometries?.forEach((g) => g.dispose());
+      plinth.materials?.forEach((m) => m.dispose());
+      plinth.textures?.forEach((t) => t.dispose());
+      roads.geos?.forEach((g) => g.dispose());
+      roads.mats?.forEach((m) => m.dispose());
+      roads.texs?.forEach((t) => t.dispose());
+      arch.geos?.forEach((g) => g.dispose());
+      arch.mats?.forEach((m) => m.dispose());
+      arch.texs?.forEach((t) => t.dispose());
+      forest.geos?.forEach((g) => g.dispose());
+      forest.mats?.forEach((m) => m.dispose());
+      forest.texs?.forEach((t) => t.dispose());
       scene.clear();
     };
-  }, [getTerrainElevation, get3DCoords, markers, selectedCategory, handleZoom]);
+  }, [geoCtx, markers, get3DCoords, handleZoom, resetToFrontView, flashGestureHint]);
 
   const animalBio = activeMarker
     ? INITIAL_ANIMALS.find(
@@ -1141,31 +1572,52 @@ export default function ThreeZooMap({
     : null;
 
   return (
-    <div className={`relative w-full ${isFullscreen ? 'h-full flex-1 min-h-screen' : 'h-[520px] sm:h-[580px] md:h-[640px] lg:h-[700px] xl:h-[740px]'} bg-forest-950 overflow-hidden select-none transition-all duration-300`}>
-
-      {/* Three.js Canvas Container */}
+    <div
+      ref={mountWrapRef}
+      className={`relative w-full overflow-hidden bg-[#162f26] transition-all duration-300 ${
+        isFullscreen
+          ? 'h-screen rounded-none border-0 shadow-none'
+          : isExpanded
+            ? 'h-[600px] sm:h-[680px] md:h-[750px] lg:h-[820px] rounded-2xl border border-gold-500/40 shadow-2xl'
+            : 'h-[520px] sm:h-[580px] md:h-[640px] lg:h-[700px] xl:h-[740px] rounded-2xl border border-gold-500/40 shadow-2xl'
+      }`}
+    >
+      {/* 3D WebGL Canvas Mount */}
       <div
         ref={mountRef}
-        onClick={() => {
-          if (activeMarker || isolateMarkerId) {
+        onPointerDown={(e) => {
+          pointerDownRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          const dist = Math.hypot(
+            e.clientX - pointerDownRef.current.x,
+            e.clientY - pointerDownRef.current.y
+          );
+          if (dist < 6 && (activeMarker || isolateMarkerId)) {
             handleOverview();
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('reset-zoo-map-view'));
+            }
           }
         }}
         className="w-full h-full cursor-grab active:cursor-grabbing touch-none"
       />
 
-      {/* TOP SCI-FI / GOOGLE EARTH SPECIES IDENTIFICATION HUD BANNER */}
+      {/* TOP SPECIES IDENTIFICATION HUD BANNER */}
       {activeMarker && (
-        <div className="absolute top-4 left-4 max-w-[calc(100%-110px)] sm:max-w-[calc(100%-130px)] z-20 pointer-events-none flex flex-col gap-1.5 animate-fadeIn">
-          <div className="inline-flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-2.5 px-3.5 sm:px-4 py-2 rounded-2xl bg-forest-950/92 backdrop-blur-xl border border-gold-500/40 shadow-2xl pointer-events-auto self-start max-w-full">
-            {/* Pulsing Target Lock Scanner Badge */}
+        <div
+          className={`absolute ${
+            isFullscreen ? 'top-[72px]' : 'top-4'
+          } left-4 max-w-[calc(100%-150px)] sm:max-w-[calc(100%-220px)] z-20 pointer-events-none flex flex-col gap-1.5 animate-fadeIn`}
+        >
+          <div className="inline-flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-2.5 px-3.5 sm:px-4 py-2 rounded-2xl bg-[#071D12]/95 backdrop-blur-xl border border-gold-500/40 shadow-2xl pointer-events-auto self-start max-w-full">
             <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono font-bold tracking-widest shrink-0 uppercase">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>TARGET LOCKED: SPECIES IDENTIFIED</span>
+              <span>TARGET LOCKED</span>
             </div>
 
-            {/* Animal Common & Scientific Name */}
-            <div 
+            <div
               onClick={() => onOpenLiveCam && onOpenLiveCam(activeMarker)}
               className="flex items-baseline gap-2 truncate cursor-pointer hover:text-gold-300 transition-colors pointer-events-auto"
               title="Click to view live stream"
@@ -1180,14 +1632,6 @@ export default function ThreeZooMap({
               )}
             </div>
 
-            {/* Conservation Status Badge */}
-            {(animalBio?.conservation_status || activeMarker.badge_text) && (
-              <span className="px-2 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-gold-500/20 text-gold-300 border border-gold-500/30 shrink-0 hidden sm:inline">
-                {animalBio?.conservation_status || activeMarker.badge_text}
-              </span>
-            )}
-
-            {/* Live Camera Shortcut */}
             {onOpenLiveCam && (
               <button
                 onClick={() => onOpenLiveCam(activeMarker)}
@@ -1200,25 +1644,19 @@ export default function ThreeZooMap({
             )}
           </div>
 
-          {/* Sub-bar Telemetry */}
-          <div className="flex items-center gap-2 text-[10px] font-mono text-ivory-300/80 px-2 pointer-events-none drop-shadow">
-            <span className="flex items-center gap-1 text-gold-400">
-              <Crosshair className="w-3 h-3" />
-              <span>GEO: {activeMarker.latitude?.toFixed(4)}°N, {activeMarker.longitude?.toFixed(4)}°E</span>
+          <div className="flex items-center gap-2 text-[10px] font-mono text-ivory-200 bg-[#071D12]/90 px-2.5 py-1 rounded-lg border border-gold-500/20 self-start pointer-events-none shadow">
+            <Crosshair className="w-3 h-3 text-gold-400" />
+            <span>
+              GPS: {activeMarker.latitude?.toFixed(4)}°N, {activeMarker.longitude?.toFixed(4)}°E
             </span>
-            <span className="text-ivory-400/50 hidden sm:inline">•</span>
-            <span className="text-emerald-400 hidden sm:inline">4K ARCHITECTURAL DIORAMA: ACTIVE</span>
-            <span className="text-ivory-400/50 hidden sm:inline">•</span>
-            <span className="hidden sm:inline">Touchpad: ✌️ 2-finger pan • 🤏 pinch zoom • Drag to rotate</span>
           </div>
 
-          {/* ISOLATED REGION ONLY BADGE + SHOW ALL ANIMALS TOGGLE */}
           {isolateMarkerId && (
             <div className="flex items-center gap-2 mt-1 self-start pointer-events-auto">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/90 border border-emerald-500/60 shadow-xl backdrop-blur-md">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/95 border border-emerald-500/60 shadow-xl backdrop-blur-md">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                 <span className="text-[10px] font-mono font-bold text-emerald-300 uppercase tracking-wider">
-                  Showing {activeMarker?.animal_name || 'Animal'} Region Only
+                  Showing {activeMarker?.animal_name || 'Animal'} Only
                 </span>
                 <button
                   type="button"
@@ -1237,7 +1675,30 @@ export default function ThreeZooMap({
         </div>
       )}
 
-      {/* SCREEN-PROJECTED 3D FLOATING ANIMAL PINS */}
+      {/* SUBTLE 3D SANCTUARY LANDMARK CALLOUTS (Kanjia Lake, Ropeway, Toy Train, Gates) */}
+      {showLandmarks && (
+        <div className="absolute inset-0 pointer-events-none z-[5] overflow-hidden">
+          {landmarkPositions.map((lm) => {
+            if (!lm.isVisible) return null;
+            return (
+              <div
+                key={lm.id}
+                style={{
+                  left: `${lm.screenX}px`,
+                  top: `${lm.screenY}px`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+                className="absolute px-2 py-0.5 rounded-md bg-[#04120B]/88 border border-[#C8A96B]/45 text-[9.5px] font-mono font-semibold text-[#F5F4EA] whitespace-nowrap shadow-lg backdrop-blur-sm flex items-center gap-1"
+              >
+                <span>{lm.badge}</span>
+                <span>{lm.name}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* SCREEN-PROJECTED 3D ANIMAL PINS WITH COLLISION-AVOIDANCE RELAXATION */}
       <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden">
         {pinPositions.map((pin) => {
           if (!pin.isVisible) return null;
@@ -1246,18 +1707,9 @@ export default function ThreeZooMap({
           const animalName = pin.marker.animal_name || pin.marker.title;
           const animalEmoji = pin.marker.emoji || '🐾';
 
-          let pinBorder = '#C8A96B';
-          let pinGlow = 'rgba(200, 169, 107, 0.6)';
-          if (pin.marker.category === 'safari_zone') {
-            pinBorder = '#F59E0B';
-            pinGlow = 'rgba(245, 158, 11, 0.7)';
-          } else if (pin.marker.category === 'water_body') {
-            pinBorder = '#38BDF8';
-            pinGlow = 'rgba(56, 189, 248, 0.65)';
-          } else if (pin.marker.category === 'visitor_facility') {
-            pinBorder = '#10B981';
-            pinGlow = 'rgba(16, 185, 129, 0.6)';
-          }
+          const isSafari = pin.marker.category === 'safari_zone';
+          const pinBorder = isSafari ? '#F59E0B' : '#34D399';
+          const pinGlow = isSafari ? 'rgba(245, 158, 11, 0.7)' : 'rgba(52, 211, 153, 0.65)';
 
           return (
             <div
@@ -1267,197 +1719,210 @@ export default function ThreeZooMap({
                 onSelectMarker(pin.marker);
               }}
               style={{
-                left: `${pin.screenX}px`,
-                top: `${pin.screenY}px`,
+                left: `${pin.drawX}px`,
+                top: `${pin.drawY}px`,
                 zIndex: isSelected ? 999 : pin.zIndex,
                 transform: `translate(-50%, -100%) scale(${isSelected ? 1.15 : 1})`,
-                transition: 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)'
+                transition: 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
               }}
               className="absolute pointer-events-auto cursor-pointer group flex flex-col items-center"
             >
-              {/* Radar pulse beacon when selected */}
               {isSelected && (
                 <div
                   className="absolute -top-1 w-12 h-12 rounded-full pointer-events-none animate-ping"
-                  style={{
-                    backgroundColor: pinGlow,
-                    filter: 'blur(4px)'
-                  }}
+                  style={{ backgroundColor: pinGlow, filter: 'blur(4px)' }}
                 />
               )}
 
-              {/* Glowing Jewel Avatar */}
               <div
                 style={{
                   borderColor: pinBorder,
                   boxShadow: isSelected
                     ? `0 0 20px ${pinGlow}, 0 6px 16px rgba(0,0,0,0.9)`
-                    : `0 0 10px ${pinGlow}, 0 4px 12px rgba(0,0,0,0.8)`
+                    : `0 0 10px ${pinGlow}, 0 4px 12px rgba(0,0,0,0.8)`,
                 }}
-                className={`relative z-10 w-9 h-9 sm:w-10 sm:h-10 rounded-full border-2 overflow-hidden bg-forest-950 transition-all duration-300 group-hover:scale-115 ${
-                  isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-forest-950' : ''
+                className={`relative z-10 w-8 h-8 sm:w-9 sm:h-9 rounded-full border-2 overflow-hidden bg-[#061A12] transition-all duration-300 group-hover:scale-110 ${
+                  isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-[#061A12]' : ''
                 }`}
               >
-                <img
-                  src={animalPhoto}
-                  alt={animalName}
-                  className="w-full h-full object-cover"
-                />
+                <img src={animalPhoto} alt={animalName} className="w-full h-full object-cover" />
               </div>
 
-              {/* Glass Capsule Label */}
               <div
                 style={{
                   borderColor: pinBorder,
-                  backgroundColor: isSelected ? 'rgba(11, 36, 25, 0.98)' : 'rgba(11, 36, 25, 0.92)'
+                  backgroundColor: isSelected ? 'rgba(6, 26, 18, 0.98)' : 'rgba(6, 26, 18, 0.94)',
                 }}
-                className={`relative z-20 -mt-1 px-2.5 py-0.5 rounded-full border backdrop-blur-md text-[10px] sm:text-[10.5px] font-bold text-ivory-100 whitespace-nowrap shadow-xl flex items-center gap-1 transition-all duration-200 group-hover:scale-105 ${
+                className={`relative z-20 -mt-1 px-2.5 py-0.5 rounded-full border backdrop-blur-md text-[10px] font-bold text-ivory-100 whitespace-nowrap shadow-xl flex items-center gap-1 transition-all duration-200 group-hover:scale-105 ${
                   isSelected ? 'text-gold-300 font-extrabold border-gold-400' : ''
                 }`}
               >
                 <span>{animalEmoji}</span>
                 <span>{animalName}</span>
-                {isSelected && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                )}
+                {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
               </div>
 
-              {/* Pin Pointer Stem */}
-              <div
-                style={{ backgroundColor: pinBorder }}
-                className="w-0.5 h-2 shadow-sm"
-              />
+              <div style={{ backgroundColor: pinBorder }} className="w-0.5 h-2 shadow-sm" />
             </div>
           );
         })}
       </div>
 
-      {/* GOOGLE EARTH 3D COMPASS ROSE (TOP RIGHT) */}
-      <div className={`absolute top-4 ${isFullscreen ? 'right-24 sm:right-28' : 'right-4 sm:right-5'} z-20 flex flex-col items-center gap-1.5 select-none pointer-events-auto`}>
+      {/* 3D COMPASS ROSE (TOP RIGHT) */}
+      <div
+        className={`absolute top-4 ${isFullscreen ? 'right-24 sm:right-28' : 'right-4 sm:right-5'} z-20 flex flex-col items-center gap-1.5 select-none pointer-events-auto`}
+      >
         <button
           onClick={resetNorth}
-          className="relative w-11 h-11 rounded-full bg-forest-950/90 hover:bg-forest-900 border border-gold-500/40 p-1 shadow-2xl backdrop-blur-md transition-all duration-200 group flex items-center justify-center cursor-pointer"
+          className="relative w-11 h-11 rounded-full bg-[#061A12]/95 hover:bg-[#0D2E20] border border-gold-500/40 p-1 shadow-2xl backdrop-blur-md transition-all duration-200 group flex items-center justify-center cursor-pointer"
           title="3D Compass: Click to Reset North (0°)"
           aria-label="Reset North heading"
         >
-          {/* Compass Rose Bezel */}
           <div className="absolute inset-1 rounded-full border border-forest-700/80" />
-
-          {/* Cardinal N marker at top of dial */}
-          <span className="absolute top-0.5 text-[8px] font-mono font-bold text-red-400 pointer-events-none">
-            N
-          </span>
-
-          {/* Rotating Compass Needle */}
+          <span className="absolute top-0.5 text-[8px] font-mono font-bold text-red-400 pointer-events-none">N</span>
           <div
-            style={{
-              transform: `rotate(${-cameraHeading}deg)`,
-              transition: 'transform 0.08s linear'
-            }}
+            style={{ transform: `rotate(${-cameraHeading}deg)`, transition: 'transform 0.08s linear' }}
             className="w-full h-full relative flex items-center justify-center pointer-events-none"
           >
-            {/* North Point (Red) */}
             <div className="absolute top-1.5 w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-b-[14px] border-b-red-500 filter drop-shadow" />
-            {/* South Point (White/Silver) */}
             <div className="absolute bottom-1.5 w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-t-[14px] border-t-ivory-200 filter drop-shadow" />
-            {/* Center Pivot Gem */}
             <div className="w-2 h-2 rounded-full bg-gold-400 shadow-sm z-10" />
           </div>
         </button>
-
-        {/* Heading HUD readout */}
-        <span className="px-1.5 py-0.5 rounded bg-forest-950/90 text-[8.5px] font-mono text-gold-300/80 border border-gold-500/20 shadow">
+        <span className="px-1.5 py-0.5 rounded bg-[#061A12]/95 text-[8.5px] font-mono text-gold-300 border border-gold-500/30 shadow">
           {Math.round(cameraHeading)}° N
         </span>
       </div>
 
-      {/* 360° CIRCULAR NAVIGATION & CONTROLS (BOTTOM RIGHT) */}
-      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-auto">
+      {/* CENTER-BOTTOM NAVIGATION DOCK (Clear of Fullscreen Quick Jump & Bottom-Right AI Assistant) */}
+      <div
+        className={`absolute ${
+          isFullscreen ? 'bottom-[76px]' : 'bottom-3.5'
+        } left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 sm:gap-1.5 bg-[#061A12]/95 backdrop-blur-xl p-1.5 rounded-2xl border border-[#C8A96B]/40 shadow-2xl pointer-events-auto max-w-[95%]`}
+      >
+        <button
+          onClick={() => handleTilt(0.18)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Tilt Horizon Up"
+          aria-label="Tilt Camera Up"
+        >
+          <ChevronUp className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => handleTilt(-0.18)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Tilt Overhead Down"
+          aria-label="Tilt Camera Down"
+        >
+          <ChevronDown className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => handleRotate(1)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Orbit Left 45°"
+          aria-label="Orbit Left"
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => handleRotate(-1)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Orbit Right 45°"
+          aria-label="Orbit Right"
+        >
+          <RotateCw className="w-4 h-4" />
+        </button>
+        <button
+          onClick={toggleAutoRotate}
+          className={`p-2 rounded-xl transition-colors shadow-sm cursor-pointer ${
+            isAutoRotate
+              ? 'bg-[#C8A96B] text-[#061A12] font-bold'
+              : 'bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400'
+          }`}
+          title="Toggle 360° Turntable Orbit"
+          aria-label="Toggle 360 Auto Orbit"
+        >
+          <Orbit className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => handleZoom(0.75)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Zoom In"
+          aria-label="Zoom In"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => handleZoom(1.35)}
+          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          title="Zoom Out"
+          aria-label="Zoom Out"
+        >
+          <ZoomOut className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => setShowLandmarks((v) => !v)}
+          className={`p-2 rounded-xl transition-colors shadow-sm cursor-pointer ${
+            showLandmarks
+              ? 'bg-emerald-700/80 text-white border border-emerald-400/50'
+              : 'bg-forest-900/90 hover:bg-forest-800 text-ivory-300'
+          }`}
+          title="Toggle Sanctuary Landmarks (Ropeway, Toy Train, Gates, Ghat)"
+          aria-label="Toggle Landmarks"
+        >
+          <Landmark className="w-4 h-4" />
+        </button>
+        <button
+          onClick={toggle2D3D}
+          className="px-2.5 py-1.5 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-gold-300 text-[10px] font-mono font-bold uppercase cursor-pointer"
+          title="Switch Top-Down / Oblique 3D"
+        >
+          {is3DMode ? 'TOP' : '3D'}
+        </button>
+        <button
+          onClick={handleOverview}
+          className="p-2 rounded-xl bg-[#C8A96B]/20 hover:bg-[#C8A96B] text-[#C8A96B] hover:text-[#061A12] transition-colors shadow-sm cursor-pointer"
+          title="Reset to Full Sanctuary Diorama Overview"
+          aria-label="Full Sanctuary Overview"
+        >
+          <Navigation className="w-4 h-4" />
+        </button>
+      </div>
 
-        {/* Circular Direction Navigation Gizmo Stack */}
-        <div className="flex items-center gap-1.5 bg-forest-950/92 backdrop-blur-xl p-1.5 rounded-2xl border border-gold-500/30 shadow-2xl">
-          {/* Tilt Up */}
-          <button
-            onClick={handleTiltUp}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Tilt Camera Up towards Horizon"
-            aria-label="Tilt Camera Up"
-          >
-            <ChevronUp className="w-4 h-4" />
-          </button>
-
-          {/* Tilt Down */}
-          <button
-            onClick={handleTiltDown}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Tilt Camera Down towards Overhead"
-            aria-label="Tilt Camera Down"
-          >
-            <ChevronDown className="w-4 h-4" />
-          </button>
-
-          {/* Orbit in Circle Counter-Clockwise 45° */}
-          <button
-            onClick={() => handleRotate(1)}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Orbit Counter-Clockwise in Circle 45°"
-            aria-label="Orbit Left"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
-
-          {/* Orbit in Circle Clockwise 45° */}
-          <button
-            onClick={() => handleRotate(-1)}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Orbit Clockwise in Circle 45°"
-            aria-label="Orbit Right"
-          >
-            <RotateCw className="w-4 h-4" />
-          </button>
-
-          {/* Zoom In (+) */}
-          <button
-            onClick={() => handleZoom(0.75)}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Zoom In"
-            aria-label="Zoom in"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-
-          {/* Zoom Out (-) */}
-          <button
-            onClick={() => handleZoom(1.35)}
-            className="p-2 rounded-xl bg-forest-900/80 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
-            title="Zoom Out"
-            aria-label="Zoom out"
-          >
-            <ZoomOut className="w-4 h-4" />
-          </button>
-
-          {/* Reset Overview */}
-          <button
-            onClick={handleOverview}
-            className="p-2 rounded-xl bg-gradient-to-r from-gold-500/20 to-gold-600/30 hover:bg-gold-500 text-gold-300 hover:text-forest-950 transition-colors shadow-sm font-bold text-xs cursor-pointer"
-            title="Reset to Full Floating Sanctuary Diorama Overview"
-            aria-label="Full Sanctuary Overview"
-          >
-            <Navigation className="w-4 h-4" />
-          </button>
+      {/* GESTURE HINT TOAST (Appears briefly on unmodified scroll in inline mode) */}
+      {gestureHint && (
+        <div
+          className={`absolute ${
+            isFullscreen ? 'bottom-[132px]' : 'bottom-[68px]'
+          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#061A12]/95 border border-gold-400/50 text-[11px] font-mono text-gold-200 shadow-2xl backdrop-blur-md pointer-events-none select-none whitespace-nowrap max-w-[92%] truncate animate-fadeIn`}
+        >
+          {gestureHint}
         </div>
-      </div>
+      )}
 
-      {/* Laptop Touchpad Gesture Guide Pill (Bottom Left) */}
-      <div className="absolute bottom-4 left-4 z-20 hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-forest-950/92 border border-gold-500/30 text-[11px] font-mono text-ivory-200 shadow-xl backdrop-blur-md pointer-events-none select-none">
-        <span className="text-gold-400 font-bold">Touchpad:</span>
-        <span>✌️ 2 fingers to Pan</span>
-        <span className="text-gold-500/40">•</span>
-        <span>🤏 Pinch to Zoom</span>
-        <span className="text-gold-500/40">•</span>
-        <span>🖱️ Drag to Rotate</span>
-      </div>
+      {/* COMPACT GESTURE PILL ON <1280px LAPTOP/TABLET WHEN TOP-LEFT IS CLEAR */}
+      {!isFullscreen && !activeMarker && (
+        <div className="hidden sm:flex xl:hidden absolute top-4 left-4 z-20 items-center gap-2 px-3 py-1.5 rounded-xl bg-[#061A12]/95 border border-[#C8A96B]/35 text-[10.5px] font-mono text-[#F5F4EA] shadow-2xl backdrop-blur-md pointer-events-none select-none">
+          <span className="text-[#C8A96B] font-bold">3D:</span>
+          <span>Drag Rotate</span>
+          <span className="text-[#C8A96B]/50">•</span>
+          <span>Right-Drag / 2-Finger Pan</span>
+          <span className="text-[#C8A96B]/50">•</span>
+          <span>Ctrl+Scroll / Pinch Zoom</span>
+        </div>
+      )}
 
+      {/* HIGH-CONTRAST TOUCHPAD & GIS LEGEND PILL (Bottom Left — hidden in Fullscreen to stay clear of Quick Jump) */}
+      {!isFullscreen && (
+        <div className="hidden xl:flex absolute bottom-3.5 left-4 z-20 items-center gap-2 px-3 py-1.5 rounded-xl bg-[#061A12]/95 border border-[#C8A96B]/35 text-[10.5px] font-mono text-[#F5F4EA] shadow-2xl backdrop-blur-md pointer-events-none select-none">
+          <span className="text-[#C8A96B] font-bold">3D:</span>
+          <span>Drag Rotate</span>
+          <span className="text-[#C8A96B]/50">•</span>
+          <span>Right-Drag / 2-Finger Pan</span>
+          <span className="text-[#C8A96B]/50">•</span>
+          <span>Ctrl+Scroll / Pinch Zoom</span>
+        </div>
+      )}
     </div>
   );
 }
