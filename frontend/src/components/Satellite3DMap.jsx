@@ -53,9 +53,10 @@ export default function Satellite3DMap({
   const resetOverview = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 640;
     map.flyTo({
       center: [NANDANKANAN_BOUNDS.centerLon, 20.3978],
-      zoom: 14.75,
+      zoom: isNarrow ? 13.85 : 14.75,
       pitch: 56,
       bearing: -16,
       duration: 950,
@@ -221,7 +222,7 @@ export default function Satellite3DMap({
     const map = new maplibregl.Map({
       container: el,
       center: [NANDANKANAN_BOUNDS.centerLon, 20.3978],
-      zoom: 14.75,
+      zoom: (typeof window !== 'undefined' && window.innerWidth < 640) ? 13.85 : 14.75,
       minZoom: 13.0,
       maxZoom: 18.8,
       pitch: 56,

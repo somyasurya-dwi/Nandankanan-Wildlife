@@ -750,18 +750,28 @@ export default function ThreeZooMap({
     });
   }, []);
 
+  const getOverviewPose = useCallback((aspect = 1.6) => {
+    const safeAspect = Math.max(aspect || 1.6, 0.52);
+    const portraitScale = safeAspect < 1.15 ? THREE.MathUtils.clamp(1.22 / safeAspect, 1.05, 1.72) : 1;
+    return {
+      camX: 0,
+      camY: 58 * portraitScale,
+      camZ: 78 * portraitScale,
+      tarX: 0,
+      tarY: -1.2,
+      tarZ: 0,
+      maxDist: Math.max(135, Math.ceil(115 * portraitScale)),
+    };
+  }, []);
+
   // Reset camera to full-sanctuary overview framing (zero corner clipping!)
   const resetToFrontView = useCallback((smooth = true) => {
     if (!controlsRef.current || !cameraRef.current) return;
     const controls = controlsRef.current;
     const camera = cameraRef.current;
 
-    const targetCamX = 0;
-    const targetCamY = 58;
-    const targetCamZ = 78;
-    const targetTarX = 0;
-    const targetTarY = -1.2;
-    const targetTarZ = 0;
+    const { camX: targetCamX, camY: targetCamY, camZ: targetCamZ, tarX: targetTarX, tarY: targetTarY, tarZ: targetTarZ, maxDist } =
+      getOverviewPose(camera.aspect || 1.6);
 
     setIsAutoRotate(false);
     isAutoRotateRef.current = false;
@@ -771,7 +781,7 @@ export default function ThreeZooMap({
       camera.position.set(targetCamX, targetCamY, targetCamZ);
       controls.target.set(targetTarX, targetTarY, targetTarZ);
       controls.minDistance = 12;
-      controls.maxDistance = 135;
+      controls.maxDistance = maxDist;
       controls.update();
       forceProjectionRef.current = true;
       return;
@@ -809,13 +819,13 @@ export default function ThreeZooMap({
         camera.position.set(targetCamX, targetCamY, targetCamZ);
         controls.target.set(targetTarX, targetTarY, targetTarZ);
         controls.minDistance = 12;
-        controls.maxDistance = 135;
+        controls.maxDistance = maxDist;
         controls.enabled = true;
         controls.update();
         forceProjectionRef.current = true;
       },
     });
-  }, []);
+  }, [getOverviewPose]);
 
   const handleOverview = useCallback(() => {
     if (onResetIsolateRef.current) onResetIsolateRef.current();
@@ -1002,9 +1012,10 @@ export default function ThreeZooMap({
     const skyDome = createGoldenHourSkyDome(SUN_DIRECTION);
     scene.add(skyDome.mesh);
 
-    // 2. Camera Setup: Elevated Architectural Panorama framing 100% of the Diorama
+    // 2. Camera Setup: Elevated Architectural Panorama framing 100% of the Diorama (responsive on portrait mobile)
+    const initPose = getOverviewPose(curW / curH);
     const camera = new THREE.PerspectiveCamera(42, curW / curH, 0.5, 650);
-    camera.position.set(0, 58, 78);
+    camera.position.set(initPose.camX, initPose.camY, initPose.camZ);
     cameraRef.current = camera;
 
     // 3. WebGL Renderer (PCFShadowMap + tuned ACESFilmicToneMapping)
@@ -1013,7 +1024,7 @@ export default function ThreeZooMap({
       alpha: false,
       powerPreference: 'high-performance',
     });
-    renderer.setSize(curW, curH);
+    renderer.setSize(curW, curH, false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1047,7 +1058,7 @@ export default function ThreeZooMap({
     controls.screenSpacePanning = true;
     controls.panSpeed = 1.0;
     controls.minDistance = 12;
-    controls.maxDistance = 135;
+    controls.maxDistance = initPose.maxDist;
     controls.maxPolarAngle = Math.PI * 0.44;
     controls.minPolarAngle = 0.14;
     controls.target.set(0, -1.2, 0);
@@ -1503,7 +1514,8 @@ export default function ThreeZooMap({
           curH = newH;
           camera.aspect = newW / newH;
           camera.updateProjectionMatrix();
-          renderer.setSize(newW, newH);
+          renderer.setSize(newW, newH, false);
+          controls.maxDistance = getOverviewPose(newW / newH).maxDist;
           forceProjectionRef.current = true;
         }
       }
@@ -1561,7 +1573,7 @@ export default function ThreeZooMap({
       forest.texs?.forEach((t) => t.dispose());
       scene.clear();
     };
-  }, [geoCtx, markers, get3DCoords, handleZoom, resetToFrontView, flashGestureHint]);
+  }, [geoCtx, markers, get3DCoords, handleZoom, resetToFrontView, flashGestureHint, getOverviewPose]);
 
   const animalBio = activeMarker
     ? INITIAL_ANIMALS.find(
@@ -1798,43 +1810,43 @@ export default function ThreeZooMap({
       <div
         className={`absolute ${
           isFullscreen ? 'bottom-[76px]' : 'bottom-3.5'
-        } left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 sm:gap-1.5 bg-[#061A12]/95 backdrop-blur-xl p-1.5 rounded-2xl border border-[#C8A96B]/40 shadow-2xl pointer-events-auto max-w-[95%]`}
+        } left-1/2 -translate-x-1/2 z-20 flex items-center gap-0.5 sm:gap-1.5 bg-[#061A12]/95 backdrop-blur-xl p-1 sm:p-1.5 rounded-2xl border border-[#C8A96B]/40 shadow-2xl pointer-events-auto max-w-[96%] overflow-x-auto no-scrollbar`}
       >
         <button
           onClick={() => handleTilt(0.18)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Tilt Horizon Up"
           aria-label="Tilt Camera Up"
         >
-          <ChevronUp className="w-4 h-4" />
+          <ChevronUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => handleTilt(-0.18)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Tilt Overhead Down"
           aria-label="Tilt Camera Down"
         >
-          <ChevronDown className="w-4 h-4" />
+          <ChevronDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => handleRotate(1)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Orbit Left 45°"
           aria-label="Orbit Left"
         >
-          <RotateCcw className="w-4 h-4" />
+          <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => handleRotate(-1)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Orbit Right 45°"
           aria-label="Orbit Right"
         >
-          <RotateCw className="w-4 h-4" />
+          <RotateCw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={toggleAutoRotate}
-          className={`p-2 rounded-xl transition-colors shadow-sm cursor-pointer ${
+          className={`p-1.5 sm:p-2 rounded-xl transition-colors shadow-sm cursor-pointer shrink-0 ${
             isAutoRotate
               ? 'bg-[#C8A96B] text-[#061A12] font-bold'
               : 'bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400'
@@ -1842,27 +1854,27 @@ export default function ThreeZooMap({
           title="Toggle 360° Turntable Orbit"
           aria-label="Toggle 360 Auto Orbit"
         >
-          <Orbit className="w-4 h-4" />
+          <Orbit className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => handleZoom(0.75)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Zoom In"
           aria-label="Zoom In"
         >
-          <ZoomIn className="w-4 h-4" />
+          <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => handleZoom(1.35)}
-          className="p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-ivory-100 hover:text-gold-400 transition-colors shadow-sm cursor-pointer shrink-0"
           title="Zoom Out"
           aria-label="Zoom Out"
         >
-          <ZoomOut className="w-4 h-4" />
+          <ZoomOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={() => setShowLandmarks((v) => !v)}
-          className={`p-2 rounded-xl transition-colors shadow-sm cursor-pointer ${
+          className={`p-1.5 sm:p-2 rounded-xl transition-colors shadow-sm cursor-pointer shrink-0 ${
             showLandmarks
               ? 'bg-emerald-700/80 text-white border border-emerald-400/50'
               : 'bg-forest-900/90 hover:bg-forest-800 text-ivory-300'
@@ -1870,22 +1882,22 @@ export default function ThreeZooMap({
           title="Toggle Sanctuary Landmarks (Ropeway, Toy Train, Gates, Ghat)"
           aria-label="Toggle Landmarks"
         >
-          <Landmark className="w-4 h-4" />
+          <Landmark className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           onClick={toggle2D3D}
-          className="px-2.5 py-1.5 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-gold-300 text-[10px] font-mono font-bold uppercase cursor-pointer"
+          className="px-2 sm:px-2.5 py-1.5 rounded-xl bg-forest-900/90 hover:bg-forest-800 text-gold-300 text-[10px] font-mono font-bold uppercase cursor-pointer shrink-0"
           title="Switch Top-Down / Oblique 3D"
         >
           {is3DMode ? 'TOP' : '3D'}
         </button>
         <button
           onClick={handleOverview}
-          className="p-2 rounded-xl bg-[#C8A96B]/20 hover:bg-[#C8A96B] text-[#C8A96B] hover:text-[#061A12] transition-colors shadow-sm cursor-pointer"
+          className="p-1.5 sm:p-2 rounded-xl bg-[#C8A96B]/20 hover:bg-[#C8A96B] text-[#C8A96B] hover:text-[#061A12] transition-colors shadow-sm cursor-pointer shrink-0"
           title="Reset to Full Sanctuary Diorama Overview"
           aria-label="Full Sanctuary Overview"
         >
-          <Navigation className="w-4 h-4" />
+          <Navigation className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
       </div>
 
