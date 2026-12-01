@@ -1231,6 +1231,559 @@ export function buildRoadAndRailwayMeshes(geoCtx) {
 }
 
 // ---------------------------------------------------------------------------
+// Realistic Articulated 3D Tigers (Canvas2D Tapered-Stripe Fur PBR + 4-Leg Rig)
+// ---------------------------------------------------------------------------
+
+function createTigerCoatTextures(kind) {
+  const isWhite = kind === 'white-tiger';
+  const W = 512;
+  const H = 512;
+
+  const { canvas: albedoCan, ctx } = createCanvasAndCtx(W, H);
+  const { canvas: bumpCan, ctx: bCtx } = createCanvasAndCtx(W, H);
+  const { canvas: roughCan, ctx: rCtx } = createCanvasAndCtx(W, H);
+
+  // Horizontal U layout for LatheGeometry rotated +90deg around X:
+  // u=0 / u=1 (x=0, 512) = cream/white underbelly
+  // u=0.25 / u=0.75 (x=128, 384) = flanks
+  // u=0.5 (x=256) = dorsal spine
+  const coatGrad = ctx.createLinearGradient(0, 0, W, 0);
+  if (isWhite) {
+    coatGrad.addColorStop(0.0, '#ffffff');
+    coatGrad.addColorStop(0.16, '#f8fafc');
+    coatGrad.addColorStop(0.32, '#efede8');
+    coatGrad.addColorStop(0.5, '#e2dfd7');
+    coatGrad.addColorStop(0.68, '#efede8');
+    coatGrad.addColorStop(0.84, '#f8fafc');
+    coatGrad.addColorStop(1.0, '#ffffff');
+  } else {
+    coatGrad.addColorStop(0.0, '#fef3c7');
+    coatGrad.addColorStop(0.15, '#fde68a');
+    coatGrad.addColorStop(0.30, '#e5861e');
+    coatGrad.addColorStop(0.5, '#c4580b');
+    coatGrad.addColorStop(0.70, '#e5861e');
+    coatGrad.addColorStop(0.85, '#fde68a');
+    coatGrad.addColorStop(1.0, '#fef3c7');
+  }
+  ctx.fillStyle = coatGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Base bump & roughness
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, W, H);
+  rCtx.fillStyle = '#dcdcdc'; // ~0.86 roughness
+  rCtx.fillRect(0, 0, W, H);
+
+  // Deterministic PRNG for organic fur & stripe variation
+  let seed = isWhite ? 4219 : 7331;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const stripeColor = isWhite ? '#2c3748' : '#191310';
+  const stripeEdge = isWhite ? 'rgba(51, 65, 85, 0.55)' : 'rgba(41, 26, 18, 0.6)';
+
+  // Draw organic tapered tiger stripes sweeping from dorsal spine (x=256) toward flanks
+  const drawTaperedStripe = (yCenter, dir, reach, baseWidth, curveBow) => {
+    const startX = 256 + (rand() - 0.5) * 14;
+    const endX = 256 + dir * reach;
+    const midX = (startX + endX) * 0.5;
+    const midY = yCenter + curveBow;
+
+    ctx.beginPath();
+    ctx.moveTo(startX, yCenter - baseWidth * 0.5);
+    ctx.quadraticCurveTo(midX, midY - baseWidth * 0.32, endX, yCenter + curveBow * 0.65);
+    ctx.quadraticCurveTo(midX, midY + baseWidth * 0.32, startX, yCenter + baseWidth * 0.5);
+    ctx.closePath();
+
+    ctx.fillStyle = stripeColor;
+    ctx.fill();
+    ctx.strokeStyle = stripeEdge;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Subtle Y-fork on some flank stripes
+    if (rand() > 0.58) {
+      const forkStartX = midX + dir * 12;
+      const forkEndX = endX - dir * (10 + rand() * 18);
+      const forkOffset = (rand() > 0.5 ? 1 : -1) * (12 + rand() * 10);
+      ctx.beginPath();
+      ctx.moveTo(forkStartX, midY - baseWidth * 0.14);
+      ctx.quadraticCurveTo((forkStartX + forkEndX) * 0.5, midY + forkOffset * 0.6, forkEndX, midY + forkOffset);
+      ctx.quadraticCurveTo((forkStartX + forkEndX) * 0.5, midY + forkOffset * 0.3 + baseWidth * 0.18, forkStartX, midY + baseWidth * 0.16);
+      ctx.closePath();
+      ctx.fillStyle = stripeColor;
+      ctx.fill();
+    }
+  };
+
+  const stripeRows = 13;
+  for (let i = 0; i < stripeRows; i++) {
+    const y = 36 + (i / (stripeRows - 1)) * (H - 72);
+    const width = 14 + rand() * 11;
+    const reachL = 135 + rand() * 62;
+    const reachR = 135 + rand() * 62;
+    const bowL = (rand() - 0.45) * 26;
+    const bowR = (rand() - 0.45) * 26;
+    drawTaperedStripe(y, -1, reachL, width, bowL);
+    drawTaperedStripe(y + (rand() - 0.5) * 14, 1, reachR, width, bowR);
+  }
+
+  // Directional fur-grain strokes for realistic coat sheen & micro-bump
+  for (let i = 0; i < 2400; i++) {
+    const fx = rand() * W;
+    const fy = rand() * H;
+    const len = 5 + rand() * 9;
+    const bright = rand() > 0.5;
+    ctx.strokeStyle = bright ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + (rand() - 0.5) * 3, fy + len);
+    ctx.stroke();
+
+    bCtx.strokeStyle = bright ? 'rgba(215,215,215,0.22)' : 'rgba(60,60,60,0.22)';
+    bCtx.lineWidth = 1;
+    bCtx.beginPath();
+    bCtx.moveTo(fx, fy);
+    bCtx.lineTo(fx + (rand() - 0.5) * 3, fy + len);
+    bCtx.stroke();
+
+    rCtx.strokeStyle = bright ? 'rgba(240,240,240,0.16)' : 'rgba(185,185,185,0.16)';
+    rCtx.lineWidth = 1;
+    rCtx.beginPath();
+    rCtx.moveTo(fx, fy);
+    rCtx.lineTo(fx + (rand() - 0.5) * 3, fy + len);
+    rCtx.stroke();
+  }
+
+  const map = new THREE.CanvasTexture(albedoCan);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCan);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCan);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  return { map, bumpMap, roughnessMap };
+}
+
+function createTigerFaceTexture(kind) {
+  const isWhite = kind === 'white-tiger';
+  const W = 256;
+  const H = 256;
+  const { canvas, ctx } = createCanvasAndCtx(W, H);
+
+  // Base face coat (u=0.5 -> x=128 is front of face when SphereGeometry rotated -PI/2 around Y)
+  ctx.fillStyle = isWhite ? '#f1efe9' : '#df7c18';
+  ctx.fillRect(0, 0, W, H);
+
+  // Pale cheek ruffs & chin area
+  const cheekGrad = ctx.createRadialGradient(128, 168, 12, 128, 168, 86);
+  cheekGrad.addColorStop(0, isWhite ? '#ffffff' : '#fef3c7');
+  cheekGrad.addColorStop(0.65, isWhite ? 'rgba(255,255,255,0.75)' : 'rgba(254,243,199,0.72)');
+  cheekGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = cheekGrad;
+  ctx.fillRect(32, 84, 192, 160);
+
+  // Signature forehead "王" / brow stripes & temple cheek markings
+  ctx.strokeStyle = isWhite ? '#2c3748' : '#181210';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4.5;
+
+  // Vertical forehead center line + 3 horizontal brow bars
+  ctx.beginPath();
+  ctx.moveTo(128, 46);
+  ctx.lineTo(128, 86);
+  ctx.stroke();
+
+  for (const [y, halfW] of [[54, 24], [67, 30], [80, 20]]) {
+    ctx.beginPath();
+    ctx.moveTo(128 - halfW, y - 3);
+    ctx.quadraticCurveTo(128, y + 3, 128 + halfW, y - 3);
+    ctx.stroke();
+  }
+
+  // Sweeping cheek & temple stripes
+  for (const dir of [-1, 1]) {
+    for (const [y0, y1, r] of [[92, 108, 46], [114, 134, 52], [138, 158, 44]]) {
+      ctx.beginPath();
+      ctx.moveTo(128 + dir * 24, y0);
+      ctx.quadraticCurveTo(128 + dir * (r * 0.72), (y0 + y1) * 0.5, 128 + dir * r, y1);
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createTigerLimbTexture(kind) {
+  const isWhite = kind === 'white-tiger';
+  const W = 256;
+  const H = 256;
+  const { canvas, ctx } = createCanvasAndCtx(W, H);
+
+  ctx.fillStyle = isWhite ? '#efede8' : '#e07d19';
+  ctx.fillRect(0, 0, W, H);
+
+  const stripeColor = isWhite ? '#2c3748' : '#191310';
+  let seed = isWhite ? 911 : 1777;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 6; i++) {
+    const y = 26 + (i / 5) * (H - 52);
+    const w = 10 + rand() * 8;
+    ctx.beginPath();
+    ctx.moveTo(0, y - w * 0.45);
+    ctx.quadraticCurveTo(W * 0.5, y + (rand() - 0.5) * 18, W, y - w * 0.25);
+    ctx.lineTo(W, y + w * 0.25);
+    ctx.quadraticCurveTo(W * 0.5, y + (rand() - 0.5) * 18 + w * 0.5, 0, y + w * 0.45);
+    ctx.closePath();
+    ctx.fillStyle = stripeColor;
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+function buildTigerSharedAssets(kind, trackGeo, trackMat, trackTex) {
+  const isWhite = kind === 'white-tiger';
+  const coatTex = createTigerCoatTextures(kind);
+  const faceTex = createTigerFaceTexture(kind);
+  const limbTex = createTigerLimbTexture(kind);
+  trackTex(coatTex.map);
+  trackTex(coatTex.bumpMap);
+  trackTex(coatTex.roughnessMap);
+  trackTex(faceTex);
+  trackTex(limbTex);
+
+  const matCoat = trackMat(new THREE.MeshStandardMaterial({
+    map: coatTex.map,
+    bumpMap: coatTex.bumpMap,
+    bumpScale: 0.015,
+    roughnessMap: coatTex.roughnessMap,
+    roughness: 0.86,
+    metalness: 0.02,
+  }));
+
+  const matLimbCoat = trackMat(new THREE.MeshStandardMaterial({
+    map: limbTex,
+    bumpMap: coatTex.bumpMap,
+    bumpScale: 0.012,
+    roughness: 0.86,
+    metalness: 0.02,
+  }));
+
+  const matFace = trackMat(new THREE.MeshStandardMaterial({
+    map: faceTex,
+    bumpMap: coatTex.bumpMap,
+    bumpScale: 0.01,
+    roughness: 0.84,
+    metalness: 0.02,
+  }));
+
+  const matBelly = trackMat(new THREE.MeshStandardMaterial({
+    color: isWhite ? '#ffffff' : '#fef3c7',
+    roughness: 0.88,
+    metalness: 0.01,
+  }));
+
+  const matDark = trackMat(new THREE.MeshStandardMaterial({
+    color: isWhite ? '#2c3748' : '#181210',
+    roughness: 0.78,
+    metalness: 0.02,
+  }));
+
+  const matNose = trackMat(new THREE.MeshStandardMaterial({
+    color: isWhite ? '#9f5b64' : '#6b3339',
+    roughness: 0.42,
+    metalness: 0.04,
+  }));
+
+  const matEye = trackMat(new THREE.MeshStandardMaterial({
+    color: isWhite ? '#38bdf8' : '#f59e0b',
+    roughness: 0.18,
+    metalness: 0.08,
+  }));
+
+  // Sculpted Lathe torso: rump (-0.30) -> haunches -> tucked waist -> deep chest -> shoulders (+0.29)
+  const torsoPts = [
+    new THREE.Vector2(0.001, -0.31),
+    new THREE.Vector2(0.085, -0.28),
+    new THREE.Vector2(0.132, -0.20),
+    new THREE.Vector2(0.128, -0.11),
+    new THREE.Vector2(0.108, -0.02),
+    new THREE.Vector2(0.126, 0.08),
+    new THREE.Vector2(0.148, 0.17),
+    new THREE.Vector2(0.138, 0.25),
+    new THREE.Vector2(0.095, 0.30),
+    new THREE.Vector2(0.001, 0.32),
+  ];
+  const torsoGeo = trackGeo(new THREE.LatheGeometry(torsoPts, 18));
+  torsoGeo.rotateX(Math.PI / 2);
+
+  const shoulderGeo = trackGeo(new THREE.SphereGeometry(0.105, 12, 10));
+  const neckGeo = trackGeo(new THREE.CylinderGeometry(0.072, 0.098, 0.17, 12));
+  const headGeo = trackGeo(new THREE.SphereGeometry(0.114, 16, 12));
+  headGeo.rotateY(-Math.PI / 2);
+
+  const muzzleGeo = trackGeo(new THREE.CapsuleGeometry(0.042, 0.052, 6, 10));
+  muzzleGeo.rotateX(Math.PI / 2);
+
+  const whiskerPadGeo = trackGeo(new THREE.SphereGeometry(0.035, 10, 8));
+  const chinGeo = trackGeo(new THREE.SphereGeometry(0.032, 8, 6));
+  const cheekRuffGeo = trackGeo(new THREE.SphereGeometry(0.052, 10, 8));
+  const noseGeo = trackGeo(new THREE.SphereGeometry(0.022, 8, 6));
+  const eyeGeo = trackGeo(new THREE.SphereGeometry(0.015, 8, 6));
+  const pupilGeo = trackGeo(new THREE.SphereGeometry(0.008, 6, 6));
+  const earGeo = trackGeo(new THREE.SphereGeometry(0.036, 10, 8));
+  const ocellusGeo = trackGeo(new THREE.SphereGeometry(0.016, 8, 6));
+
+  const upperFrontGeo = trackGeo(new THREE.CylinderGeometry(0.046, 0.035, 0.145, 10));
+  const lowerFrontGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.025, 0.135, 10));
+  const thighGeo = trackGeo(new THREE.SphereGeometry(0.062, 10, 8));
+  const upperHindGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.035, 0.145, 10));
+  const lowerHindGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.025, 0.14, 10));
+  const pawGeo = trackGeo(new THREE.SphereGeometry(0.034, 10, 8));
+
+  const tailSeg1Geo = trackGeo(new THREE.CylinderGeometry(0.022, 0.028, 0.16, 8));
+  tailSeg1Geo.rotateX(Math.PI / 2);
+  const tailSeg2Geo = trackGeo(new THREE.CylinderGeometry(0.018, 0.022, 0.15, 8));
+  tailSeg2Geo.rotateX(Math.PI / 2);
+  const tailSeg3Geo = trackGeo(new THREE.CylinderGeometry(0.013, 0.018, 0.14, 8));
+  tailSeg3Geo.rotateX(Math.PI / 2);
+  const tailTipGeo = trackGeo(new THREE.SphereGeometry(0.016, 8, 6));
+
+  return {
+    matCoat, matLimbCoat, matFace, matBelly, matDark, matNose, matEye,
+    torsoGeo, shoulderGeo, neckGeo, headGeo, muzzleGeo,
+    whiskerPadGeo, chinGeo, cheekRuffGeo, noseGeo, eyeGeo, pupilGeo,
+    earGeo, ocellusGeo,
+    upperFrontGeo, lowerFrontGeo, thighGeo, upperHindGeo, lowerHindGeo, pawGeo,
+    tailSeg1Geo, tailSeg2Geo, tailSeg3Geo, tailTipGeo,
+  };
+}
+
+function createArticulatedTiger(assets) {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const enableShadows = (m) => {
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  };
+
+  // Torso (laterally compressed feline ribcage)
+  const torso = enableShadows(new THREE.Mesh(assets.torsoGeo, assets.matCoat));
+  torso.position.set(0, 0.275, 0);
+  torso.scale.set(0.88, 1.04, 1.0);
+  bodyGroup.add(torso);
+
+  // Muscular shoulder scruff
+  const shoulders = enableShadows(new THREE.Mesh(assets.shoulderGeo, assets.matLimbCoat));
+  shoulders.position.set(0, 0.34, 0.16);
+  shoulders.scale.set(1.05, 0.72, 0.95);
+  bodyGroup.add(shoulders);
+
+  // Neck -> Head pivot hierarchy
+  const neckPivot = new THREE.Group();
+  neckPivot.position.set(0, 0.31, 0.23);
+  bodyGroup.add(neckPivot);
+
+  const neck = enableShadows(new THREE.Mesh(assets.neckGeo, assets.matLimbCoat));
+  neck.position.set(0, 0.04, 0.055);
+  neck.rotation.x = 0.78;
+  neckPivot.add(neck);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.085, 0.125);
+  neckPivot.add(headPivot);
+
+  const head = enableShadows(new THREE.Mesh(assets.headGeo, assets.matFace));
+  head.scale.set(1.06, 0.90, 1.04);
+  headPivot.add(head);
+
+  // Rounded muzzle bridge + twin whisker pads + chin + nose
+  const muzzle = enableShadows(new THREE.Mesh(assets.muzzleGeo, assets.matCoat));
+  muzzle.position.set(0, -0.022, 0.092);
+  muzzle.rotation.x = 0.18;
+  headPivot.add(muzzle);
+
+  for (const side of [-1, 1]) {
+    const pad = new THREE.Mesh(assets.whiskerPadGeo, assets.matBelly);
+    pad.position.set(side * 0.026, -0.036, 0.118);
+    pad.scale.set(0.95, 0.85, 1.05);
+    headPivot.add(pad);
+
+    const ruff = new THREE.Mesh(assets.cheekRuffGeo, assets.matBelly);
+    ruff.position.set(side * 0.088, -0.035, 0.015);
+    ruff.scale.set(0.65, 0.82, 0.92);
+    headPivot.add(ruff);
+
+    const eye = new THREE.Mesh(assets.eyeGeo, assets.matEye);
+    eye.position.set(side * 0.048, 0.025, 0.095);
+    headPivot.add(eye);
+
+    const pupil = new THREE.Mesh(assets.pupilGeo, assets.matDark);
+    pupil.position.set(side * 0.050, 0.025, 0.108);
+    headPivot.add(pupil);
+  }
+
+  const chin = new THREE.Mesh(assets.chinGeo, assets.matBelly);
+  chin.position.set(0, -0.056, 0.102);
+  chin.scale.set(1.05, 0.72, 1.05);
+  headPivot.add(chin);
+
+  const nose = new THREE.Mesh(assets.noseGeo, assets.matNose);
+  nose.position.set(0, -0.015, 0.145);
+  nose.scale.set(1.12, 0.72, 0.8);
+  headPivot.add(nose);
+
+  // Rounded feline ears with pale rear ocelli spots
+  const earL = new THREE.Group();
+  earL.position.set(-0.076, 0.088, -0.008);
+  earL.rotation.set(-0.15, 0, 0.35);
+  const earLMesh = new THREE.Mesh(assets.earGeo, assets.matDark);
+  earLMesh.scale.set(0.85, 1.05, 0.44);
+  const ocellusL = new THREE.Mesh(assets.ocellusGeo, assets.matBelly);
+  ocellusL.position.set(0, 0.004, -0.014);
+  ocellusL.scale.set(0.9, 0.9, 0.5);
+  earL.add(earLMesh, ocellusL);
+  headPivot.add(earL);
+
+  const earR = new THREE.Group();
+  earR.position.set(0.076, 0.088, -0.008);
+  earR.rotation.set(-0.15, 0, -0.35);
+  const earRMesh = new THREE.Mesh(assets.earGeo, assets.matDark);
+  earRMesh.scale.set(0.85, 1.05, 0.44);
+  const ocellusR = new THREE.Mesh(assets.ocellusGeo, assets.matBelly);
+  ocellusR.position.set(0, 0.004, -0.014);
+  ocellusR.scale.set(0.9, 0.9, 0.5);
+  earR.add(earRMesh, ocellusR);
+  headPivot.add(earR);
+
+  // 4 Articulated Legs (upperPivot -> lowerPivot -> paw)
+  const buildFrontLeg = (side) => {
+    const upperPivot = new THREE.Group();
+    upperPivot.position.set(side * 0.086, 0.275, 0.165);
+    bodyGroup.add(upperPivot);
+
+    const upper = enableShadows(new THREE.Mesh(assets.upperFrontGeo, assets.matLimbCoat));
+    upper.position.set(0, -0.068, 0);
+    upperPivot.add(upper);
+
+    const lowerPivot = new THREE.Group();
+    lowerPivot.position.set(0, -0.132, 0);
+    upperPivot.add(lowerPivot);
+
+    const lower = enableShadows(new THREE.Mesh(assets.lowerFrontGeo, assets.matLimbCoat));
+    lower.position.set(0, -0.065, 0);
+    lowerPivot.add(lower);
+
+    const paw = enableShadows(new THREE.Mesh(assets.pawGeo, assets.matBelly));
+    paw.position.set(0, -0.128, 0.015);
+    paw.scale.set(0.95, 0.55, 1.25);
+    lowerPivot.add(paw);
+
+    return { upperPivot, lowerPivot };
+  };
+
+  const buildHindLeg = (side) => {
+    const upperPivot = new THREE.Group();
+    upperPivot.position.set(side * 0.084, 0.28, -0.185);
+    bodyGroup.add(upperPivot);
+
+    const thigh = enableShadows(new THREE.Mesh(assets.thighGeo, assets.matLimbCoat));
+    thigh.position.set(0, -0.048, -0.008);
+    thigh.scale.set(0.78, 1.22, 1.05);
+    upperPivot.add(thigh);
+
+    const upper = enableShadows(new THREE.Mesh(assets.upperHindGeo, assets.matLimbCoat));
+    upper.position.set(0, -0.068, -0.005);
+    upperPivot.add(upper);
+
+    const lowerPivot = new THREE.Group();
+    lowerPivot.position.set(0, -0.134, -0.012);
+    upperPivot.add(lowerPivot);
+
+    const lower = enableShadows(new THREE.Mesh(assets.lowerHindGeo, assets.matLimbCoat));
+    lower.position.set(0, -0.068, 0.005);
+    lowerPivot.add(lower);
+
+    const paw = enableShadows(new THREE.Mesh(assets.pawGeo, assets.matBelly));
+    paw.position.set(0, -0.132, 0.02);
+    paw.scale.set(0.95, 0.55, 1.25);
+    lowerPivot.add(paw);
+
+    return { upperPivot, lowerPivot };
+  };
+
+  const legFL = buildFrontLeg(-1);
+  const legFR = buildFrontLeg(1);
+  const legHL = buildHindLeg(-1);
+  const legHR = buildHindLeg(1);
+
+  // Chained 3-Segment S-Tail
+  const tail1 = new THREE.Group();
+  tail1.position.set(0, 0.295, -0.28);
+  bodyGroup.add(tail1);
+  const tail1Mesh = enableShadows(new THREE.Mesh(assets.tailSeg1Geo, assets.matCoat));
+  tail1Mesh.position.set(0, 0, -0.075);
+  tail1.add(tail1Mesh);
+
+  const tail2 = new THREE.Group();
+  tail2.position.set(0, 0, -0.145);
+  tail1.add(tail2);
+  const tail2Mesh = enableShadows(new THREE.Mesh(assets.tailSeg2Geo, assets.matCoat));
+  tail2Mesh.position.set(0, 0, -0.07);
+  tail2.add(tail2Mesh);
+
+  const tail3 = new THREE.Group();
+  tail3.position.set(0, 0, -0.135);
+  tail2.add(tail3);
+  const tail3Mesh = enableShadows(new THREE.Mesh(assets.tailSeg3Geo, assets.matCoat));
+  tail3Mesh.position.set(0, 0, -0.065);
+  const tailTip = new THREE.Mesh(assets.tailTipGeo, assets.matDark);
+  tailTip.position.set(0, 0, -0.135);
+  tail3.add(tail3Mesh, tailTip);
+
+  return {
+    root,
+    rig: {
+      bodyGroup,
+      neckPivot,
+      headPivot,
+      earL,
+      earR,
+      legFL,
+      legFR,
+      legHL,
+      legHR,
+      tail1,
+      tail2,
+      tail3,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Sculpted Low-Poly Wildlife Miniatures (Vertex-Colored Single-Mesh Animals)
 // ---------------------------------------------------------------------------
 
@@ -1240,28 +1793,7 @@ function createAnimalGeometry(kind) {
     parts.push({ geo, color, pos, scale, rx: rot[0], ry: rot[1], rz: rot[2] });
   };
 
-  if (kind === 'tiger' || kind === 'white-tiger') {
-    const coat = kind === 'white-tiger' ? '#f4f4f0' : '#d97714';
-    const belly = kind === 'white-tiger' ? '#ffffff' : '#fef3c7';
-    const stripe = kind === 'white-tiger' ? '#334155' : '#1c1917';
-
-    add(new THREE.CapsuleGeometry(0.14, 0.42, 4, 8), coat, [0, 0.26, 0], [1, 1, 1], [Math.PI / 2, 0, 0]);
-    add(new THREE.BoxGeometry(0.19, 0.12, 0.34), belly, [0, 0.19, 0]);
-    // Signature tiger stripe bands
-    for (const sz of [-0.14, -0.02, 0.10, 0.20]) {
-      add(new THREE.CylinderGeometry(0.146, 0.146, 0.035, 8), stripe, [0, 0.27, sz], [1, 1, 1], [Math.PI / 2, 0, 0]);
-    }
-    // 4 legs
-    for (const [lx, lz] of [[-0.08, 0.18], [0.08, 0.18], [-0.08, -0.18], [0.08, -0.18]]) {
-      add(new THREE.CylinderGeometry(0.042, 0.036, 0.22, 6), coat, [lx, 0.11, lz]);
-    }
-    // Head + muzzle + ears + tail
-    add(new THREE.SphereGeometry(0.125, 8, 6), coat, [0, 0.34, 0.30]);
-    add(new THREE.BoxGeometry(0.09, 0.07, 0.09), belly, [0, 0.31, 0.41]);
-    add(new THREE.ConeGeometry(0.035, 0.06, 4), stripe, [-0.08, 0.44, 0.27]);
-    add(new THREE.ConeGeometry(0.035, 0.06, 4), stripe, [0.08, 0.44, 0.27]);
-    add(new THREE.CylinderGeometry(0.025, 0.018, 0.34, 5), coat, [0, 0.27, -0.38], [1, 1, 1], [1.15, 0, 0]);
-  } else if (kind === 'lion' || kind === 'lioness') {
+  if (kind === 'lion' || kind === 'lioness') {
     const coat = '#cf9942';
     const mane = '#583016';
     add(new THREE.CapsuleGeometry(0.135, 0.40, 4, 8), coat, [0, 0.26, 0], [1, 1, 1], [Math.PI / 2, 0, 0]);
@@ -2067,9 +2599,97 @@ export function buildSanctuaryArchitecture(geoCtx) {
   }
 
   // 9. ALL 12 WILDLIFE HABITAT ENCLOSURES & SCULPTED 3D MINIATURE ANIMALS
+  const tigerAssets = {
+    tiger: buildTigerSharedAssets('tiger', trackGeo, trackMat, trackTex),
+    'white-tiger': buildTigerSharedAssets('white-tiger', trackGeo, trackMat, trackTex),
+  };
+
+  const spawnArticulatedTiger = (kind, config) => {
+    const { root, rig } = createArticulatedTiger(tigerAssets[kind]);
+    const scale = config.scale ?? 1.4;
+    root.scale.setScalar(scale);
+    group.add(root);
+
+    const phase = config.phase ?? 0;
+    if (config.mode === 'prowl') {
+      const { cx, cz, rx, rz, speed = 0.36, walkFreq = 4.2 } = config;
+      wildlifeAnimations.push({
+        update: (t) => {
+          const theta = t * speed + phase;
+          const px = cx + Math.cos(theta) * rx;
+          const pz = cz + Math.sin(theta) * rz;
+          const dx = -Math.sin(theta) * rx;
+          const dz = Math.cos(theta) * rz;
+
+          root.position.set(px, geoCtx.getElevation(px, pz), pz);
+          root.rotation.y = Math.atan2(dx, dz);
+
+          const g = t * walkFreq + phase;
+          const pHL = g;
+          const pFL = g + Math.PI * 0.5;
+          const pHR = g + Math.PI;
+          const pFR = g + Math.PI * 1.5;
+
+          rig.legFL.upperPivot.rotation.x = Math.sin(pFL) * 0.42;
+          rig.legFL.lowerPivot.rotation.x = Math.max(0, Math.cos(pFL)) * 0.50;
+          rig.legFR.upperPivot.rotation.x = Math.sin(pFR) * 0.42;
+          rig.legFR.lowerPivot.rotation.x = Math.max(0, Math.cos(pFR)) * 0.50;
+
+          rig.legHL.upperPivot.rotation.x = Math.sin(pHL) * 0.42;
+          rig.legHL.lowerPivot.rotation.x = -Math.max(0, Math.cos(pHL)) * 0.46;
+          rig.legHR.upperPivot.rotation.x = Math.sin(pHR) * 0.42;
+          rig.legHR.lowerPivot.rotation.x = -Math.max(0, Math.cos(pHR)) * 0.46;
+
+          rig.bodyGroup.position.y = Math.abs(Math.sin(g)) * 0.012;
+          rig.bodyGroup.rotation.z = Math.sin(g) * 0.032;
+          rig.bodyGroup.rotation.x = Math.cos(g * 2) * 0.018;
+
+          rig.neckPivot.rotation.x = 0.06 + Math.sin(g * 2) * 0.035;
+          rig.headPivot.rotation.y = Math.sin(t * 0.85 + phase) * 0.14;
+          rig.headPivot.rotation.x = -0.04;
+
+          rig.tail1.rotation.x = -0.32 + Math.sin(t * 1.8 + phase) * 0.05;
+          rig.tail1.rotation.y = Math.sin(t * 2.4 + phase) * 0.22;
+          rig.tail2.rotation.x = 0.24;
+          rig.tail2.rotation.y = Math.sin(t * 2.4 + phase - 0.8) * 0.28;
+          rig.tail3.rotation.x = 0.32;
+          rig.tail3.rotation.y = Math.sin(t * 2.4 + phase - 1.6) * 0.34;
+        },
+      });
+    } else {
+      const { x: tx, z: tz, rotY = 0 } = config;
+      root.position.set(tx, geoCtx.getElevation(tx, tz), tz);
+      root.rotation.y = rotY;
+      // Subtle grounded stance
+      rig.legFL.upperPivot.rotation.x = -0.06;
+      rig.legFR.upperPivot.rotation.x = 0.05;
+      rig.legHL.upperPivot.rotation.x = 0.05;
+      rig.legHR.upperPivot.rotation.x = -0.04;
+
+      wildlifeAnimations.push({
+        update: (t) => {
+          rig.bodyGroup.scale.y = 1 + Math.sin(t * 1.6 + phase) * 0.024;
+          const dip = Math.pow(Math.max(0, Math.sin(t * 0.42 + phase)), 2);
+          rig.neckPivot.rotation.x = 0.06 + dip * 0.46;
+          rig.headPivot.rotation.x = dip * 0.20;
+          rig.headPivot.rotation.y = (1 - dip) * Math.sin(t * 0.68 + phase) * 0.32;
+
+          const earFlick = Math.pow(Math.max(0, Math.sin(t * 2.9 + phase)), 10) * 0.18;
+          rig.earL.rotation.z = 0.35 + earFlick;
+
+          rig.tail1.rotation.x = -0.38 + Math.sin(t * 1.1 + phase) * 0.04;
+          rig.tail1.rotation.y = Math.sin(t * 1.3 + phase) * 0.16;
+          rig.tail2.rotation.x = 0.26;
+          rig.tail2.rotation.y = Math.sin(t * 1.3 + phase - 0.7) * 0.22;
+          rig.tail3.rotation.x = 0.30;
+          rig.tail3.rotation.y = Math.sin(t * 1.3 + phase - 1.4) * 0.26;
+        },
+      });
+    }
+    return root;
+  };
+
   const animalGeos = {
-    tiger: trackGeo(createAnimalGeometry('tiger')),
-    'white-tiger': trackGeo(createAnimalGeometry('white-tiger')),
     lion: trackGeo(createAnimalGeometry('lion')),
     lioness: trackGeo(createAnimalGeometry('lioness')),
     elephant: trackGeo(createAnimalGeometry('elephant')),
@@ -2122,14 +2742,31 @@ export function buildSanctuaryArchitecture(geoCtx) {
     const y = geoCtx.getElevation(x, z);
 
     if (hab.biome === 'tiger') {
-      // Royal Bengal Tiger Glade: natural rocky stream pool + timber viewing rail + 2 Tigers
+      // Royal Bengal Tiger Glade: natural rocky stream pool + timber viewing rail + 2 Articulated Tigers
       addNaturalPool(x + 1.35, z + 0.9, 1.3, 0.95);
       addRockCluster(x - 1.1, z - 0.95, [[0, 0.25, 0, 1.1, 0.65, 0.95, 0.6], [0.8, 0.18, 0.4, 0.75, 0.48, 0.7, 1.4]], matLaterite);
       addTimberFenceArc(x, z, 2.55, Math.PI * 0.15, Math.PI * 0.85, 6);
-      spawnAnimal('tiger', x - 0.25, z + 0.25, 0.85, 1.45, 0, 'breathe');
-      spawnAnimal('tiger', x + 0.75, z - 0.45, -1.9, 1.25, 0);
+      spawnArticulatedTiger('tiger', {
+        mode: 'prowl',
+        cx: x - 0.95,
+        cz: z + 0.95,
+        rx: 0.34,
+        rz: 0.28,
+        speed: 0.36,
+        walkFreq: 4.4,
+        scale: 1.48,
+        phase: 0.4,
+      });
+      spawnArticulatedTiger('tiger', {
+        mode: 'drink-scan',
+        x: x + 0.05,
+        z: z - 0.15,
+        rotY: Math.atan2(1.30, 1.05),
+        scale: 1.32,
+        phase: 1.2,
+      });
     } else if (hab.biome === 'white-tiger') {
-      // White Bengal Tiger Heritage Glade: stone-rimmed plunge pool + timber pergola + 2 White Tigers
+      // White Bengal Tiger Heritage Glade: stone-rimmed plunge pool + timber pergola + 2 Articulated White Tigers
       addNaturalPool(x - 0.55, z + 0.35, 1.5, 1.15);
       const pPos = geoCtx.getElevation(x + 1.75, z - 0.55);
       const pgPostG = trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 1.15, 5));
@@ -2142,8 +2779,25 @@ export function buildSanctuaryArchitecture(geoCtx) {
       pgRoof.position.set(x + 1.75, pPos + 1.42, z - 0.55);
       pgRoof.castShadow = true;
       group.add(pgRoof);
-      spawnAnimal('white-tiger', x + 0.65, z + 0.25, -0.8, 1.5, 0, 'breathe');
-      spawnAnimal('white-tiger', x - 0.15, z - 1.05, 1.7, 1.3, 0);
+      spawnArticulatedTiger('white-tiger', {
+        mode: 'prowl',
+        cx: x + 1.48,
+        cz: z + 0.95,
+        rx: 0.38,
+        rz: 0.32,
+        speed: 0.34,
+        walkFreq: 4.2,
+        scale: 1.50,
+        phase: 2.1,
+      });
+      spawnArticulatedTiger('white-tiger', {
+        mode: 'drink-scan',
+        x: x - 0.15,
+        z: z - 1.15,
+        rotY: Math.atan2(-0.40, 1.50),
+        scale: 1.34,
+        phase: 0.8,
+      });
     } else if (hab.biome === 'lion') {
       // Asiatic Lion Safari Kopje: layered sandstone rock outcrop + pride (male + 2 lionesses)
       addRockCluster(x, z, [
